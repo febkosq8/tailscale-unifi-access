@@ -42,14 +42,16 @@
 #   --dns, --no-dns        add the UniFi DNS policy, or leave it out
 #   --api-key KEY          the UniFi API key for DNS. This turns --dns on, unless
 #                          --no-dns is there too. "dns" takes this option as well.
+#   --save-key             save the API key on this gateway once it works, so later
+#                          runs do not ask for it. "dns" takes this option as well.
 #   --yes, -y              ask nothing at all. This needs --allow, and leaves DNS
-#                          out unless --api-key is there too.
+#                          out unless there is an --api-key or a saved key.
 
 # Stop on any error (-e) and on any variable that was never set (-u).
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.4.0"
+VERSION="0.5.0"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -61,6 +63,7 @@ RUN="${TS_ACCESS_RUN:-/run}"  # where UniFi keeps its live DHCP settings
 SCRIPT="$DIR/tailscale-unifi-access.sh"         # this script
 CONF="$DIR/tailscale-unifi-access.conf"         # "all", or allowed networks, one per line
 STATUS="$DIR/tailscale-unifi-access.status"     # record of the last run
+KEYFILE="$DIR/tailscale-unifi-access.key"       # the UniFi API key, only if you chose to save it
 
 IFACE=tailscale0    # Tailscale's network interface
 NAT=TS_LAN_NAT      # our chain in the "nat" table
@@ -69,8 +72,9 @@ GUARD=TS_LAN_GUARD  # our chain in the "mangle" table
 TS_DNS=100.100.100.100  # Tailscale's DNS server, the same for everyone
 API=https://127.0.0.1/proxy/network/integration/v1  # UniFi's API, on this gateway
 
-key=""     # the UniFi API key, from --api-key or typed in
+key=""     # the UniFi API key, from --api-key, the saved file or typed in
 domain=""  # the tailnet name, filled in by find_domain
+old_key=no # yes if the saved key turned out not to work
 
 # Print a message. Tables, questions and saved values have no prefix.
 info() { echo "[INFO] $*"; }
@@ -637,40 +641,127 @@ find_domain() {
     esac
 }
 
-# Get a UniFi API key and test it. Run find_domain first. Nothing is changed.
-# The key comes from --api-key, or is asked for without it. It is only kept in
-# memory. On a problem, "reason" says what went wrong.
-prepare_dns() {
-    if [ -n "$key" ]; then
-        info "Using the API key you gave."
-    elif [ "$YES" = yes ]; then
-        reason="No API key, use --api-key."
-        return 1
-    else
-        info "No API key was given, so paste a key here."
-        info "To make one: UniFi Network > Integrations (icon at the bottom left)"
-        info "  > Create New API Key. It is only used on this gateway."
-        printf 'API key (not shown or saved, Enter to skip): '
-        # Hide the key while it is typed. The trap turns the display back on if
-        # the user presses Ctrl+C.
-        if [ -t 0 ]; then trap 'stty echo; echo; exit 1' INT TERM; stty -echo; fi
+# Show enough of a key to recognize it: avxxxxxxxxda. A short one is hidden whole.
+mask() {
+    if [ ${#1} -lt 8 ]; then echo xxxxxxxx; return; fi
+    echo "$1" | sed 's/^\(..\).*\(..\)$/\1xxxxxxxx\2/'
+}
+
+# Read a key into "key", showing an x for each character. The terminal normally
+# gives a whole line at a time, so it is switched to one character at a time. The
+# trap switches it back if the user presses Ctrl+C.
+read_key() {
+    key=""
+    if [ ! -t 0 ]; then
         read -r key || key=""
-        if [ -t 0 ]; then stty echo; trap - INT TERM; fi
         echo
+        return 0
     fi
-    [ -n "$key" ] || { reason="No API key given."; return 1; }
+    terminal="$(stty -g)"
+    trap 'stty "$terminal"; echo; exit 1' INT TERM
+    stty -echo -icanon min 1 time 0
+    backspace="$(printf '\b')"
+    delete="$(printf '\177')"
+    while :; do
+        char="$(dd bs=1 count=1 2>/dev/null)"
+        case "$char" in
+            "") break ;;  # Enter
+            "$backspace" | "$delete")
+                [ -z "$key" ] || { key="${key%?}"; printf '\b \b'; } ;;
+            *) key="$key$char"; printf x ;;
+        esac
+    done
+    stty "$terminal"
+    trap - INT TERM
+    echo
+}
+
+# Test the key by reading from UniFi, which changes nothing. This also fills in
+# "site", and "current": where our domain is forwarded to now. On a problem,
+# "reason" says what went wrong.
+test_key() {
     # Refuse anything that could break out of the header line.
     case "$key" in *[!A-Za-z0-9._~+/=-]*) reason="That does not look like an API key."; return 1 ;; esac
 
-    # Test the key by reading. Policies belong to a site, and a gateway normally
-    # has exactly one. Two would give two lines, which the pattern refuses.
+    # Policies belong to a site, and a gateway normally has exactly one. Two would
+    # give two lines, which the pattern refuses.
     site="$(unifi_api GET "/sites?offset=0&limit=200" | jq -r '.data[].id')" || site=""
     case "$site" in
-        "" | *[!A-Za-z0-9-]*) reason="The API key did not work, or there is not exactly one UniFi site."; return 1 ;;
+        "" | *[!A-Za-z0-9-]*) reason="The API key $(mask "$key") did not work, or there is not exactly one UniFi site."; return 1 ;;
     esac
-    current="$(find_forward)" || { reason="The API key could not read the DNS policies."; return 1; }
+    current="$(find_forward)" || { reason="The API key $(mask "$key") could not read the DNS policies."; return 1; }
     debug "UniFi site $site forwards $domain to: ${current:-nothing yet}"
+}
+
+# Get a UniFi API key that works. Run find_domain first. Nothing is changed.
+# It takes the key from --api-key, then the saved file, and then asks for one.
+# On a problem, "reason" says what went wrong.
+prepare_dns() {
+    if [ -n "$key" ]; then
+        info "Using the API key you gave."
+        test_key || return 1
+        success "The API key works."
+        return 0
+    fi
+
+    if [ -s "$KEYFILE" ]; then
+        key="$(cat "$KEYFILE")"
+        info "Using the saved API key, $(mask "$key")."
+        if test_key; then success "The API key works."; return 0; fi
+        old_key=yes
+        key=""
+        # Without questions, this is as far as it goes.
+        [ "$YES" = no ] || return 1
+        error "$reason"
+    fi
+
+    [ "$YES" = no ] || { reason="No API key, use --api-key."; return 1; }
+    info "Paste a UniFi API key here."
+    info "To make one: UniFi Network > Integrations (icon at the bottom left)"
+    info "  > Create New API Key. It is only used on this gateway."
+    printf 'API key (shown as x, Enter to skip): '
+    read_key
+    [ -n "$key" ] || { reason="No API key given."; return 1; }
+    test_key || return 1
     success "The API key works."
+
+    # An uninstall removes the saved key, so there is nothing to ask.
+    [ "$command" != uninstall ] || return 0
+    if [ "$SAVE_KEY" = no ] &&
+        yes_no "Save this key on the gateway, so you do not have to paste it again?"; then
+        SAVE_KEY=yes
+    fi
+}
+
+# Save the key if the user chose to, or remove a saved key that stopped working.
+# Only root can read the file: umask 077 makes it private from the start.
+save_key() {
+    if [ "$SAVE_KEY" = yes ]; then
+        begin "API key saved"
+        (umask 077; printf '%s\n' "$key" > "$KEYFILE.new")
+        mv "$KEYFILE.new" "$KEYFILE"
+        finish
+    elif [ "$old_key" = yes ]; then
+        begin "Old API key removed"
+        rm -f "$KEYFILE"
+        finish
+    fi
+}
+
+# Look up the DNS policy with the saved key. The answer ends up in "policy": On,
+# or what is wrong with it, or "Not checked" and a "reason".
+look_up_dns() {
+    policy="Not checked"
+    find_domain || return 0
+    [ -s "$KEYFILE" ] || { reason="No API key is saved, so the DNS policy was not checked."; return 0; }
+    key="$(cat "$KEYFILE")"
+    test_key || return 0
+    case "$current" in
+        "$TS_DNS") policy=On ;;
+        "") policy=Missing ;;
+        "$TS_DNS (turned off)") policy="Turned off" ;;
+        *) policy="Other server" ;;
+    esac
 }
 
 # Add the DNS policy that sends Tailscale names to Tailscale's DNS server.
@@ -716,8 +807,8 @@ remove_dns() {
     finish Removed
 }
 
-# Ask before the uninstall whether to remove the DNS policy too. The API key is
-# never saved, so it is needed again. The answer ends up in "dns": yes or no.
+# Ask before the uninstall whether to remove the DNS policy too. This needs an API
+# key again, unless it was saved. The answer ends up in "dns": yes or no.
 ask_remove_dns() {
     dns=no
     if [ "$YES" = yes ] && [ -z "$KEY_DNS" ]; then return 0; fi
@@ -822,6 +913,18 @@ check() {
             row "$net is allowed" "iptables -t nat -C $NAT -s $net -j MASQUERADE"
         done
     fi
+    # During an install that leaves DNS out, there is nothing to say about it.
+    if [ "$command" = check ] || [ "$dns" = yes ]; then
+        # An install has just read the policy back from UniFi, with the key it has.
+        if [ "$command" = install ]; then policy=On; else look_up_dns; fi
+        case "$policy" in
+            On) result=PASS ;;
+            "Not checked") result="$policy" ;;
+            *) result=FAIL; bad=1; reason="The DNS policy in UniFi is not right: $policy." ;;
+        esac
+        results="$results$(printf 'DNS policy\t%s' "$result")
+"
+    fi
     printf 'Check\tStatus\n%s' "$results" | table
     return $bad
 }
@@ -831,6 +934,7 @@ command="${1:-}"
 [ $# -eq 0 ] || shift
 ALLOW=""     # --allow, or empty to ask
 WANT_DNS=""  # yes, no, or empty to ask
+SAVE_KEY=no  # yes means save the API key once it works
 KEY_DNS=""   # yes if --api-key was used, because that asks for DNS too
 YES=no       # yes means ask nothing
 VERBOSE=no   # yes means show the [DEBUG] lines
@@ -842,6 +946,7 @@ while [ $# -gt 0 ]; do
         "install --yes" | "install -y" | "uninstall --yes" | "uninstall -y") YES=yes ;;
         "install --dns") WANT_DNS=yes ;;
         "install --no-dns") WANT_DNS=no ;;
+        "install --save-key" | "dns --save-key") SAVE_KEY=yes ;;
         "install --allow")
             [ -n "${2:-}" ] || die "--allow needs a value: all, or networks such as Core,Office"
             ALLOW="$2"
@@ -857,6 +962,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$WANT_DNS" ] || WANT_DNS="$KEY_DNS"
+# A saved key means that DNS was wanted before, so there is no need to ask again.
+if [ -z "$WANT_DNS" ] && [ -s "$KEYFILE" ]; then WANT_DNS=yes; fi
 if [ "$command $YES" = "install yes" ]; then
     # No silent default here, because it would open Tailscale to every network.
     [ -n "$ALLOW" ] || die "--yes needs --allow all, or --allow with networks such as Core,Office"
@@ -890,7 +997,10 @@ case "$command" in
         finish
         enable
         # DNS is optional, so a problem here does not fail the install.
-        [ "$dns" != yes ] || add_dns || dns=failed
+        if [ "$dns" = yes ]; then
+            save_key
+            add_dns || dns=failed
+        fi
         show_tasks
 
         section "Output"
@@ -915,13 +1025,25 @@ case "$command" in
         show_tasks
         success "The rules are in place."
         ;;
-    status) [ -f "$STATUS" ] || die "no status yet, run: $SCRIPT install"; cat "$STATUS" ;;
+    status)
+        [ -f "$STATUS" ] || die "no status yet, run: $SCRIPT install"
+        cat "$STATUS"
+        # Not in the file, because the timer writes that every minute and should
+        # not have to ask UniFi each time.
+        look_up_dns
+        echo "dns_policy=$(echo "$policy" | tr 'A-Z ' 'a-z_')"
+        ;;
     check)
         # Test the rest too if this fails, but still end with an error.
         sanity || true
         section "Output"
         failed=0
         check || failed=1
+        # No saved key is fine. Anything else that is not On needs a look.
+        if [ "$policy" != On ]; then
+            if [ -s "$KEYFILE" ]; then error "$reason"; else info "$reason"; fi
+            info "To set up DNS or save a key, run: $SCRIPT dns"
+        fi
         [ "$sane" -eq 0 ] || die "this gateway is not ready, see the sanity checks above"
         [ "$failed" -eq 0 ] || die "some checks failed, see $REPO/blob/main/docs/troubleshooting.md"
         success "All checks passed."
@@ -930,6 +1052,7 @@ case "$command" in
         section "DNS"
         { find_domain && prepare_dns; } || { dns_by_hand "$reason"; exit 1; }
         failed=0
+        save_key
         add_dns || failed=1
         show_tasks
         [ "$failed" -eq 0 ] || { dns_by_hand "$reason"; exit 1; }
@@ -955,13 +1078,15 @@ case "$command" in
 
         section "Uninstall"
         disable
+        had_key=no
+        [ ! -s "$KEYFILE" ] || had_key=yes
         # A problem with DNS does not stop the rest.
         problem=""
         [ "$dns" != yes ] || remove_dns || problem="$reason"
         begin "Files removed"
         debug "Removing both startup files from $UNITS, and our files from $DIR"
         rm -f "$UNITS/tailscale-unifi-access.timer" "$UNITS/tailscale-unifi-access.service"
-        rm -f "$CONF" "$STATUS" "$SCRIPT"
+        rm -f "$CONF" "$STATUS" "$KEYFILE" "$SCRIPT"
         # Remove our folder too, unless someone put other files in it.
         rmdir "$DIR" 2>/dev/null || true
         # Tell systemd that its two files are gone.
@@ -970,6 +1095,7 @@ case "$command" in
         show_tasks
         [ -z "$problem" ] || error "$problem The DNS policy stays."
         success "Removed. Tailscale itself is not changed."
+        [ "$had_key" = no ] || info "The saved API key file is gone, but UniFi still accepts the key. Delete it there if nothing else uses it."
         if [ "$dns" = no ] || [ -n "$problem" ]; then
             info "To remove a DNS policy by hand: UniFi Network > Settings > Policy Engine > Policy Table"
         fi

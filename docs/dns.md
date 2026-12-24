@@ -12,8 +12,9 @@ The installer asks about this at the start. To do it later, run `/data/tailscale
 
 1. Open UniFi Network for this gateway, and select the **Integrations** icon near the bottom of the left sidebar. It is the second icon below **Settings**. On other versions it may be under **Settings > Control Plane > Integrations**.
 2. Select **Create New API Key**, and copy the key right away, because UniFi shows it only once. A key from the Site Manager's own API page does not work here.
-3. Paste the key when the script asks for it. The script finds your tailnet name by itself.
-4. Delete the key in UniFi afterwards, unless you use it for something else.
+3. Paste the key when the script asks for it. Each character shows as an `x`. The script finds your tailnet name by itself.
+4. Type `y` if you want to [save the key](#saving-the-key) on the gateway, or press Enter to use it only this once.
+5. If you did not save the key, delete it in UniFi, unless you use it for something else.
 
 You can also give the key up front, so the script does not ask for it:
 
@@ -21,14 +22,35 @@ You can also give the key up front, so the script does not ask for it:
 /data/tailscale-unifi-access/tailscale-unifi-access.sh dns --api-key 'paste-your-key-here'
 ```
 
-The installer takes [the same option](install.md#options). It may leave the key in your shell history, and other programs on the gateway can see the key while the script runs. To avoid that, let the script ask for the key, or delete the key in UniFi afterwards.
+Add `--save-key` to save it too.
+
+The installer takes [the same option](install.md#options). It may leave the key in your shell history, and other programs on the gateway can see the key while the script runs. To avoid that, let the script ask for the key.
 
 > [!NOTE]
-> Your API key is only used to talk to the gateway locally, from the gateway itself. The script does not send it anywhere else or store it, and hides it if you paste it when asked. The key can change your UniFi settings, so keep it private.
+> Your API key is only used to talk to the gateway locally, from the gateway itself. The script does not send it anywhere else, and only stores it if you choose to. The key can change your UniFi settings, so keep it private.
 
 If your domain already has a forward policy, the script leaves it alone. DNS may pause for a second or two when the policy is added.
 
 To remove the policy again, say yes when [`uninstall`](management.md#uninstall) asks, or delete it in UniFi.
+
+### Saving the key
+
+The key is not saved unless you say yes. With a saved key:
+
+- `install`, `dns` and `uninstall` do not ask for a key again.
+- `install` sets up DNS without asking, unless you add `--no-dns`.
+- [`check`](management.md#check) and [`status`](management.md#status) can show if the DNS policy is still in place.
+
+If the saved key stops working, the script shows its first and last two characters, such as `avxxxxxxxxda`, and asks for a new one.
+
+The key is in `/data/tailscale-unifi-access/tailscale-unifi-access.key`. To forget it, delete that file:
+
+```sh
+rm /data/tailscale-unifi-access/tailscale-unifi-access.key
+```
+
+> [!WARNING]
+> The key is saved as plain text. Only root can read the file, but anyone who gets root on the gateway, or a copy of the file, can use the key to change your UniFi settings.
 
 ## By hand
 

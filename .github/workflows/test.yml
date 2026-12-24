@@ -2,7 +2,7 @@
 # and makes no release if it fails.
 #
 # The tests run the real scripts on a pretend gateway, so they do not need UniFi.
-# To run them on your own computer: ./tests/run.sh
+# To run them on your own computer: bash tests/run.sh
 name: Test
 
 on:

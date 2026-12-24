@@ -10,19 +10,19 @@ cp "$SCRIPT" "$APP/"
 # Start with more policies than fit on one page of UniFi's answer.
 jq -n '[range(230) | {type: "A_RECORD", domain: "host\(.).lan", ipAddress: "192.168.10.5"}]' > "$T/dns.json"
 count() { [ "$(jq length "$T/dns.json")" = "$1" ]; }
-type_key() { run dns < <(printf '%s\n' "$1"); }
+type_key() { run dns < <(printf '%s\n' "$1" "${2:-n}"); }  # key, and whether to save it
 
 type_key ""
 stopped && matches 'example-name.ts.net$' && shows "To add it by hand" && [ ! -e "$T/argv" ]
 ok "Enter skips it, and shows how to do it by hand"
 type_key badkey
-stopped && shows "key did not work"
+stopped && shows "key xxxxxxxx did not work"
 ok "a wrong key is reported"
 type_key 'a"b'
 stopped && shows "does not look like"
 ok "a key with odd characters is refused"
 run dns --api-key badkey
-stopped && shows "key did not work"
+stopped && shows "key xxxxxxxx did not work"
 ok "a wrong --api-key is reported"
 touch "$T/twosites"
 type_key $KEY
@@ -41,7 +41,7 @@ ok "without a tailnet name, it shows how to do it by hand"
 echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$T/ts.json"
 
 run dns --api-key $KEY
-worked && has "$DNS_TASK" Added && ! shows "paste a key" && count 231
+worked && has "$DNS_TASK" Added && ! shows "Paste a" && count 231
 ok "--api-key adds the policy without asking"
 jq -e '.[230] | del(.id) == {type: "FORWARD_DOMAIN", enabled: true, domain: "example-name.ts.net", ipAddress: "100.100.100.100"}' "$T/dns.json" > /dev/null
 ok "the policy has the right values"
@@ -52,8 +52,19 @@ ok "a second time adds nothing, even with the policy on page 2"
 ok "the key is not shown, saved or in a command line"
 python3 "$ROOT/tests/terminal.py" "$SCRIPT" $KEY > "$T/out" 2>&1
 code=$?
-worked && shows "$DNS_TASK"
-ok "a real terminal hides the key while it is typed"
+worked && shows "$DNS_TASK" && key_saved $KEY
+ok "a real terminal shows an x for each character of the key"
+run dns
+worked && shows "Using the saved API key, $MASKED." && ! shows "Paste a" && ! shows $KEY
+ok "the saved key is used the next time"
+rm "$KEYFILE"
+type_key $KEY yep
+stopped && shows "nothing changed" && [ ! -e "$KEYFILE" ]
+ok "an unclear answer about saving the key stops it"
+run dns --api-key $KEY --save-key
+worked && key_saved $KEY && has "API key saved" Done
+ok "--save-key saves the key without asking"
+rm "$KEYFILE"
 
 forward() { echo "[{\"type\":\"FORWARD_DOMAIN\",\"enabled\":$2,\"domain\":\"example-name.ts.net\",\"ipAddress\":\"$1\"}]" > "$T/dns.json"; }
 forward 9.9.9.9 true

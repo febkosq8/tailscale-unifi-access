@@ -2,7 +2,7 @@
 #
 # run.sh - run every test, on any Mac or Linux computer. No gateway is needed.
 #
-# Usage: ./tests/run.sh
+# Usage: bash tests/run.sh
 #
 # It needs bash, dash, jq, python3 and curl. Each *.test.sh file gets its own
 # pretend gateway (see helpers.sh), so they all run at the same time.

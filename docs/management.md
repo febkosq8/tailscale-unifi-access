@@ -34,6 +34,7 @@ It shows the sanity checks, the last run, and then a table with one row per test
 
 - **All rows say `PASS`:** the setup is in place. To be sure that traffic gets through, [test it from a device](install.md#test-it).
 - **A row says `FAIL`:** see [Troubleshooting](troubleshooting.md#a-check-says-fail).
+- **The `DNS policy` row says `Not checked`:** UniFi only shows its policies with an API key, and there is no [saved key](dns.md#saving-the-key) that works. Everything else is still checked.
 - **It is turned off with `disable`:** several rows say `FAIL`, which is normal.
 
 ## Status
@@ -42,7 +43,7 @@ It shows the sanity checks, the last run, and then a table with one row per test
 /data/tailscale-unifi-access/tailscale-unifi-access.sh status
 ```
 
-**Use it** for a quick look at the record of the last run. It changes nothing and tests nothing, so use `check` to see if it really works.
+**Use it** for a quick look at the record of the last run. It changes nothing, and only the DNS policy is looked up live, so use `check` to see if it really works.
 
 | Line | Meaning |
 | --- | --- |
@@ -50,6 +51,7 @@ It shows the sanity checks, the last run, and then a table with one row per test
 | `state` | `active`, `failed` or `disabled` |
 | `last_run` | When it last ran, in UTC. While it is on, this is about a minute ago at most |
 | `allowed_networks` | The allowed networks, or `all` |
+| `dns_policy` | `on`, `missing`, `turned_off` or `other_server`. It is `not_checked` without a [saved key](dns.md#saving-the-key) that works |
 
 ## Install
 
@@ -72,7 +74,7 @@ It shows the current setup first, then asks everything again. Your new answers r
 /data/tailscale-unifi-access/tailscale-unifi-access.sh dns
 ```
 
-**Use it** to add [Tailscale names](dns.md) if you skipped them during the install. It asks for a UniFi API key, or takes one with `--api-key`. It does not change who has access.
+**Use it** to add [Tailscale names](dns.md) if you skipped them during the install. It uses the [saved key](dns.md#saving-the-key), takes one with `--api-key`, or asks for one. It does not change who has access.
 
 - **The policy is already there:** it says so and changes nothing.
 - **Your domain is forwarded to another server:** it leaves that policy alone and shows the steps to do it by hand.
@@ -128,10 +130,10 @@ Run the [installation command](install.md) again. It downloads the latest [relea
 
 **Use it** to remove this for good. It stops the timer, and removes the rules and every file listed below. The script itself is one of them, so no command works after this. To use it again, run the [installation command](install.md).
 
-It first asks if you want to remove the UniFi DNS policy for [Tailscale names](dns.md) too. This needs a UniFi API key again, because the key is never saved.
+It first asks if you want to remove the UniFi DNS policy for [Tailscale names](dns.md) too. This needs a UniFi API key again, unless you [saved](dns.md#saving-the-key) it.
 
 - **You press Enter:** the DNS policy stays, and everything else is removed.
-- **You type `y` and give a key:** the policy for your tailnet name is removed, even if you made it by hand. A policy that points to another DNS server is left alone.
+- **You type `y`, and the key works:** the policy for your tailnet name is removed, even if you made it by hand. A policy that points to another DNS server is left alone.
 - **The key does not work:** the DNS policy stays, and everything else is still removed.
 
 To answer in advance:
@@ -144,7 +146,7 @@ To answer in advance:
 /data/tailscale-unifi-access/tailscale-unifi-access.sh uninstall --yes
 ```
 
-It does not remove Tailscale or the UniFi API key. The warning under [disable](#disable) applies here too.
+It removes a saved API key from the gateway, but the key keeps working until you delete it in UniFi. It does not remove Tailscale. The warning under [disable](#disable) applies here too.
 
 ## Files on the gateway
 

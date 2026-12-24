@@ -129,13 +129,13 @@ echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$T/ts.json"
 run install < <(printf "y\nbadkey\n${BOTH}y\n")
 worked && shows "Skipping DNS" && shows "To add it by hand" && ! shows FAIL && [ ! -e "$T/dns.json" ] && same
 ok "with a wrong API key, only DNS is skipped"
-run install < <(printf "y\n$KEY\n${BOTH}n\n")
-stopped && shows "The API key works" && [ ! -e "$T/dns.json" ] && same
-ok "without a final Y, there is no DNS change either"
-run install < <(printf "y\n$KEY\n${BOTH}y\n")
-worked && has "$DNS_TASK" Added && ! shows $KEY
-ok "a typed API key adds the DNS policy"
-run install < <(printf "y\n$KEY\n${BOTH}y\n")
+run install < <(printf "y\n$KEY\ny\n${BOTH}n\n")
+stopped && shows "The API key works" && [ ! -e "$T/dns.json" ] && [ ! -e "$KEYFILE" ] && same
+ok "without a final Y, there is no DNS change and no saved key either"
+run install < <(printf "y\n$KEY\n\n${BOTH}y\n")
+worked && has "$DNS_TASK" Added && has "DNS policy" PASS && ! shows $KEY && [ ! -e "$KEYFILE" ]
+ok "a typed API key adds the DNS policy, and Enter does not save the key"
+run install < <(printf "y\n$KEY\nn\n${BOTH}y\n")
 worked && has "$DNS_TASK" "Already there" && [ "$(jq length "$T/dns.json")" = 1 ]
 ok "a second time adds no second policy"
 rm "$T/dns.json"
@@ -143,6 +143,27 @@ printf "${BOTH}y\n" > "$T/answers"
 installer --api-key $KEY
 worked && has "$DNS_TASK" Added && ! shows "UniFi API key? (y/N)" && ! shows $KEY && same
 ok "--api-key skips only the DNS questions"
+
+# --- A saved API key -------------------------------------------------------
+
+run install < <(printf "y\n$KEY\ny\n${BOTH}y\n")
+worked && has "API key saved" Done && key_saved $KEY && ! shows $KEY
+ok "y saves the key, for root only"
+rm "$T/dns.json"
+run install < <(printf "${BOTH}y\n")
+worked && shows "Using the saved API key, $MASKED." && ! shows "Add it too" && ! shows "Paste a" && has "$DNS_TASK" Added && ! shows $KEY && same
+ok "the next install uses the saved key, and asks nothing about DNS"
+echo oldkey-9876 > "$KEYFILE"
+run install < <(printf "\n${BOTH}y\n")
+worked && shows "[ERROR] The API key olxxxxxxxx76 did not work" && shows "Skipping DNS" && ! shows oldkey && grep -qx oldkey-9876 "$KEYFILE"
+ok "a saved key that stopped working is reported, and Enter skips DNS"
+run install < <(printf "$KEY\ny\n${BOTH}y\n")
+worked && has "API key saved" Done && key_saved $KEY
+ok "a new key can take its place"
+echo oldkey-9876 > "$KEYFILE"
+run install < <(printf "$KEY\nn\n${BOTH}y\n")
+worked && has "Old API key removed" Done && [ ! -e "$KEYFILE" ] && same
+ok "without saving the new key, the old one is removed"
 
 # --- A download that goes wrong --------------------------------------------
 

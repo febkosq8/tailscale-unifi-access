@@ -31,7 +31,7 @@ ok "--yes asks nothing, and says what it did"
 
 start 100.100.100.100 true
 run uninstall < <(printf 'y\n%s\n' $KEY)
-removed && policies keep && has "$DNS_TASK" Removed && ! shows $KEY
+removed && policies keep && ! shows "paste it again" && has "$DNS_TASK" Removed && ! shows $KEY
 ok "y and a key remove only our DNS policy"
 
 start 100.100.100.100 false
@@ -53,7 +53,7 @@ ok "if UniFi refuses, the rest is still removed"
 
 start 100.100.100.100 true
 run uninstall --api-key badkey
-removed && policies keep ours && shows "[ERROR] The API key did not work"
+removed && policies keep ours && shows "[ERROR] The API key xxxxxxxx did not work"
 ok "with a wrong key, the rest is still removed"
 
 install_limited
@@ -62,6 +62,19 @@ run uninstall --api-key $KEY
 removed && has "$DNS_TASK" "Not there"
 ok "no DNS policy is fine too"
 
+start 100.100.100.100 true
+echo $KEY > "$KEYFILE"
+run uninstall < <(printf 'y\n')
+removed && policies keep && has "$DNS_TASK" Removed && shows "$MASKED" && shows "UniFi still accepts the key" && ! shows $KEY
+ok "a saved key is used without asking for one, and then removed"
+
+start 100.100.100.100 true
+echo $KEY > "$KEYFILE"
+run uninstall --yes
+removed && policies keep ours
+ok "--yes also removes a saved key, but keeps the DNS policy"
+
+rm "$T/dns.json"
 install_limited
 touch "$APP/mine"
 run uninstall --yes

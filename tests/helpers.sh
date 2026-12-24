@@ -26,11 +26,13 @@ T="$(cd "$(mktemp -d)" && pwd)"
 APP="$T/data/app"
 CONF="$APP/tailscale-unifi-access.conf"
 STATUS="$APP/tailscale-unifi-access.status"
+KEYFILE="$APP/tailscale-unifi-access.key"
 VERSION="$(sed -n 's/^VERSION="\(.*\)"$/\1/p' "$ROOT/tailscale-unifi-access.sh")"
 DNS_TASK="DNS policy for example-name.ts.net"
 MAIN=192.168.10.0/24
 OFFICE=192.168.20.0/24
 KEY=goodkey-123  # the only API key that the fake UniFi accepts
+MASKED=goxxxxxxxx23  # how the script shows it
 
 export FAKE="$T" PATH="$T/bin:$PATH"
 export TS_ACCESS_DIR="$APP" TS_ACCESS_UNITS="$T/units" TS_ACCESS_RUN="$T/run"
@@ -148,6 +150,9 @@ section() { awk -v title="=== $1 ===" '/^===/ { on = ($0 == title) } on' "$T/out
 
 # The saved choice is exactly this: allowed 192.168.10.0/24 192.168.20.0/24
 allowed() { [ "$(cat "$CONF")" = "$(printf '%s\n' "$@")" ]; }
+
+# This key is saved, in a file that only its owner can read.
+key_saved() { [ "$(cat "$KEYFILE")" = "$1" ] && [ "$(find "$KEYFILE" -perm 600)" = "$KEYFILE" ]; }
 
 # The status file has this line.
 status() { grep -qxF -- "$1" "$STATUS"; }

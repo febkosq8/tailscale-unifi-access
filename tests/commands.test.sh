@@ -11,10 +11,10 @@ install_limited
     grep -q "^last_run=$(date -u +%Y-%m-%d)T[0-9:]*Z$" "$STATUS"
 ok "the status file has the version, state, time and networks"
 run status
-sed 1d "$T/out" | cmp -s - "$STATUS"
-ok "status prints that file"
+sed '1d;$d' "$T/out" | cmp -s - "$STATUS" && [ "$(tail -n 1 "$T/out")" = dns_policy=not_checked ]
+ok "status prints that file, and the DNS policy"
 run check
-worked && sections "Sanity check" Output && [ "$(tail -n 1 "$T/out")" = "[SUCCESS] All checks passed." ]
+worked && has "DNS policy" "Not checked" && shows "[INFO] No API key is saved" && sections "Sanity check" Output && [ "$(tail -n 1 "$T/out")" = "[SUCCESS] All checks passed." ]
 ok "check says that all is well"
 rm "$T/timer"
 run check
@@ -35,6 +35,35 @@ ok "an install with a failed check ends with an error"
 run nope
 stopped && shows "[ERROR] use: "
 ok "an unknown command is an error"
+
+# --- The DNS policy, with a saved key --------------------------------------
+
+echo $KEY > "$KEYFILE"
+# policy "row" "status line" 'policies in UniFi': what check and status must say.
+policy() {
+    echo "$3" > "$T/dns.json"
+    run status
+    shows "dns_policy=$2" || return 1
+    run check
+    has "DNS policy" "$1" && ! shows $KEY
+}
+forward() { echo "[{\"type\":\"FORWARD_DOMAIN\",\"enabled\":$2,\"domain\":\"example-name.ts.net\",\"ipAddress\":\"$1\"}]"; }
+policy PASS on "$(forward 100.100.100.100 true)" && worked
+ok "DNS: a good policy passes"
+policy FAIL missing '[]' && stopped && shows "is not right: Missing"
+ok "DNS: a missing policy fails"
+policy FAIL turned_off "$(forward 100.100.100.100 false)" && stopped
+ok "DNS: a policy that is turned off fails"
+policy FAIL other_server "$(forward 9.9.9.9 true)" && stopped
+ok "DNS: a policy for another server fails"
+echo oldkey-9876 > "$KEYFILE"
+policy "Not checked" not_checked '[]' && worked && shows "[ERROR] The API key olxxxxxxxx76 did not work" && ! shows oldkey
+ok "DNS: a saved key that stopped working is a warning, not a failure"
+rm "$T/argv"
+systemctl restart tailscale-unifi-access.service
+[ ! -e "$T/argv" ]
+ok "DNS: the timer never uses the key"
+rm "$KEYFILE" "$T/dns.json"
 
 # --- Apply -----------------------------------------------------------------
 

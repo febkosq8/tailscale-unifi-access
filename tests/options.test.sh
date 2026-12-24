@@ -57,8 +57,23 @@ good "--api-key with --no-dns installs" "$MAIN $OFFICE" --yes --allow Main,Offic
 [ ! -e "$T/dns.json" ]
 ok "and adds no DNS policy"
 good "a wrong --api-key still installs" "$MAIN $OFFICE" --yes --allow Main,Office --api-key badkey
-matches "key did not work.*Skipping DNS" && [ ! -e "$T/dns.json" ]
+matches "key xxxxxxxx did not work.*Skipping DNS" && [ ! -e "$T/dns.json" ]
 ok "and says that the key is wrong"
 good "--api-key turns DNS on" "$MAIN $OFFICE" --yes --allow Main,Office --api-key $KEY
 has "$DNS_TASK" Added && ! shows $KEY && ! grep -rq $KEY "$T/data" "$T/units" "$T/argv"
 ok "and the key is not shown, saved or in a command line"
+good "--save-key works with --yes" "$MAIN $OFFICE" --yes --allow Main,Office --api-key $KEY --save-key
+key_saved $KEY && ! shows $KEY
+ok "and saves the key"
+rm "$T/dns.json"
+good "a saved key adds DNS without any DNS option" "$MAIN $OFFICE" --yes --allow Main,Office
+has "$DNS_TASK" Added && shows "Using the saved API key, $MASKED."
+ok "and says which key it uses"
+rm "$T/dns.json"
+good "--no-dns leaves DNS out, also with a saved key" "$MAIN $OFFICE" --yes --allow Main,Office --no-dns
+[ ! -e "$T/dns.json" ] && ! matches '^\| DNS policy'
+ok "and does not check it"
+echo oldkey-9876 > "$KEYFILE"
+good "a saved key that stopped working still installs" "$MAIN $OFFICE" --yes --allow Main,Office
+shows "The API key olxxxxxxxx76 did not work" && shows "Skipping DNS" && ! shows "Paste a"
+ok "and says which key is wrong, without asking for one"
