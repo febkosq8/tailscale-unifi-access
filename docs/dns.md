@@ -21,7 +21,7 @@ You can also give the key up front, so the script does not ask for it:
 /data/tailscale-unifi-access/tailscale-unifi-access.sh dns --api-key 'paste-your-key-here'
 ```
 
-The installer takes [the same option](management.md). It may leave the key in your shell history, and other programs on the gateway can see the key while the script runs. To avoid that, let the script ask for the key, or delete the key in UniFi afterwards.
+The installer takes [the same option](install.md#options). It may leave the key in your shell history, and other programs on the gateway can see the key while the script runs. To avoid that, let the script ask for the key, or delete the key in UniFi afterwards.
 
 > [!NOTE]
 > Your API key is only used to talk to the gateway locally, from the gateway itself. The script does not send it anywhere else or store it, and hides it if you paste it when asked. The key can change your UniFi settings, so keep it private.

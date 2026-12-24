@@ -2,34 +2,13 @@
 
 [Back to the README](../README.md)
 
-## Install without questions
-
-Add options after `sh -s --` to answer the questions in advance. This limits access to two networks and asks nothing:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh -s -- --yes --allow Main,Office
-```
-
-| Option | What it does |
-| --- | --- |
-| `--allow all` | No limit. Every local network gets access, including guest and IoT networks |
-| `--allow Main,Office` | Limits access to these networks and blocks the others. Use names, address ranges (`192.168.20.0/24`) or bridges (`br20`) |
-| `--dns` | Adds the UniFi DNS policy. With `--yes`, use `--api-key` instead, because the key cannot be asked for |
-| `--api-key 'paste-your-key-here'` | The [UniFi API key](dns.md#with-the-script) for DNS. Turns `--dns` on by itself |
-| `--no-dns` | Leaves DNS out |
-| `--yes` or `-y` | Asks nothing. Needs `--allow`, and leaves DNS out unless you add `--api-key` |
-
-Put quotes around names with spaces, such as `--allow "Main,My Lab"`. Without `--yes`, you are only asked the questions that you did not answer. The same options work with `/data/tailscale-unifi-access/tailscale-unifi-access.sh install`.
-
-A network name that does not exist stops the install, and nothing changes. A DNS problem does not stop it: DNS is skipped, and the output says why.
-
 ## Changing the allowed networks
 
 ```sh
 /data/tailscale-unifi-access/tailscale-unifi-access.sh install
 ```
 
-This shows the current setup first, then asks everything again:
+This shows the current setup first, then asks everything again. To answer in advance, add the same [options](install.md#options) as for the installer:
 
 ```text
 Up to date: 0.2.0 is the latest release
@@ -71,7 +50,7 @@ Every command you run also says first if a newer [release](https://github.com/fe
 
 ## Upgrading
 
-Run the installation command again. It downloads the latest version, then asks its questions again.
+Run the [installation command](install.md) again. It downloads the latest version, then asks its questions again.
 
 ## Turning it off and on
 
