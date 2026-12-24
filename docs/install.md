@@ -48,6 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/mai
 | `--api-key 'paste-your-key-here'` | The [UniFi API key](dns.md#with-the-script) for DNS. Turns `--dns` on by itself |
 | `--no-dns` | Leaves DNS out |
 | `--yes` or `-y` | Asks nothing. Needs `--allow`, and leaves DNS out unless you add `--api-key` |
+| `--verbose` or `-v` | Also shows `[DEBUG]` lines with what the script runs and finds. Works with every [command](management.md) too |
 
 Put quotes around names with spaces, such as `--allow "Main,My Lab"`. Without `--yes`, you are only asked the questions that you did not answer. The same options work with `/data/tailscale-unifi-access/tailscale-unifi-access.sh install`.
 

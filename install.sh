@@ -28,7 +28,10 @@ DIR="${TS_ACCESS_DIR:-/data/tailscale-unifi-access}"
 TTY="${TS_ACCESS_TTY:-/dev/tty}"
 
 # Print an error and stop.
-die() { echo "install: $*" >&2; exit 1; }
+die() { echo "[ERROR] $*" >&2; exit 1; }
+
+# Extra lines for --verbose, the same as in the main script.
+debug() { [ "$VERBOSE" = no ] || echo "[DEBUG] $*" >&2; }
 
 # Remove what is not needed. Saved networks mean that the script is in use.
 cleanup() {
@@ -40,6 +43,12 @@ cleanup() {
 # Everything is in one function that is called on the last line. If the download
 # of this file is cut off, that line is missing and nothing runs.
 main() {
+    # All options are for the main script, but this one is used here too.
+    VERBOSE=no
+    for option in "$@"; do
+        case "$option" in --verbose | -v) VERBOSE=yes ;; esac
+    done
+
     # Changing firewall rules and systemd files needs root.
     [ "$(id -u)" = "0" ] || die "run this as root on the gateway"
 
@@ -53,6 +62,7 @@ main() {
     new="$DIR/tailscale-unifi-access.sh.new"
     trap cleanup EXIT
     trap 'exit 1' INT TERM
+    debug "Downloading $URL/tailscale-unifi-access.sh to $DIR"
     curl -fsSL "$URL/tailscale-unifi-access.sh" -o "$new" || die "download failed, nothing changed"
     # "sh -n" reads the script without running it, to catch a broken file.
     sh -n "$new" || die "bad download, nothing changed"

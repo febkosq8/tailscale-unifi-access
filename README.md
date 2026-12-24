@@ -34,7 +34,7 @@ This needs UniFi OS 2 or later, and a UniFi gateway where Tailscale runs in TUN 
 | --- | --- |
 | [Installation](docs/install.md) | Each step, all command line options, and testing |
 | [Tailscale names](docs/dns.md) | Making the UniFi API key, and adding the DNS policy with the script or by hand |
-| [Management](docs/management.md) | Changing networks, checking, upgrading, turning it off and removing it |
+| [Management](docs/management.md) | Every command and when to use it, upgrading, and the files on the gateway |
 | [Troubleshooting](docs/troubleshooting.md) | Fixes for common problems |
 | [FAQ](docs/faq.md) | What exactly is allowed and blocked, and why it works this way |
 

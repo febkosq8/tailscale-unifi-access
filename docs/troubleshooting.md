@@ -10,6 +10,8 @@ Run `/data/tailscale-unifi-access/tailscale-unifi-access.sh enable`, then run `c
 journalctl -u tailscale-unifi-access.service -n 10 --no-pager
 ```
 
+To see the exact test behind each row, run `check --verbose`. The `[DEBUG]` lines never show your API key, but they do show your network ranges and tailnet name, so check them before you share them.
+
 ## It stopped working after a UniFi OS update
 
 An update can remove the service and timer. Run `check`, and run `enable` if anything fails.
