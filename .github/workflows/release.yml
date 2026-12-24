@@ -4,7 +4,8 @@
 # The version comes from VERSION in tailscale-unifi-access.sh, so raise that
 # first. It stops if that version is already released.
 #
-# The tests run first, on the same commit. If they fail, nothing is released.
+# It only releases a commit that passed the Test workflow, which runs on every
+# push to main. If that is still running, it waits for it.
 #
 # Both scripts are attached to the release, because the install command in the
 # README downloads them from the latest release, not from main.
@@ -14,26 +15,39 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # to create the tag and the release
+  actions: read # to see the result of the Test workflow
 
 jobs:
-  test:
-    uses: ./.github/workflows/test.yml
-
   release:
-    needs: test  # starts only if every test passed
     runs-on: ubuntu-latest
-    # Needed to create the tag and the release.
-    permissions:
-      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Check that this commit passed the tests
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this from main"; exit 1; }
 
+          # Look every 15 seconds, for up to 10 minutes. A run that has just been
+          # pushed can take a moment to show up, so "none" gets one minute.
+          for try in $(seq 40); do
+            result="$(gh api "repos/$GH_REPO/actions/workflows/test.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" \
+              --jq '.workflow_runs[0] | if . == null then "none" else (.conclusion // "running") + " " + .html_url end')"
+            echo "Test workflow for $GITHUB_SHA: $result"
+            case "$result" in
+              "success "*) exit 0 ;;
+              "running "*) ;;
+              none) [ "$try" -lt 5 ] || { echo "::error::The Test workflow never ran for this commit"; exit 1; } ;;
+              *) echo "::error::The tests did not pass: $result"; exit 1 ;;
+            esac
+            sleep 15
+          done
+          echo "::error::The tests are still running. Try again when they are done."
+          exit 1
+
+      - name: Create the release
+        run: |
           # Read both scripts from the exact commit that is being released, and
           # check that they are not broken.
           for file in install.sh tailscale-unifi-access.sh; do

@@ -1,5 +1,5 @@
-# Checks both scripts on every push to main. The Release workflow runs this too,
-# and makes no release if it fails.
+# Checks both scripts on every push to main. The Release workflow looks at the
+# result, and only releases a commit that passed.
 #
 # The tests run the real scripts on a pretend gateway, so they do not need UniFi.
 # To run them on your own computer: bash tests/run.sh
@@ -8,7 +8,6 @@ name: Test
 on:
   push:
     branches: [main]
-  workflow_call:
 
 permissions:
   contents: read
