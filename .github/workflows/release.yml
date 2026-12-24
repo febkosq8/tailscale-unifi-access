@@ -1,0 +1,41 @@
+# Makes a GitHub release from the main branch. It only runs when you start it:
+#   Actions > Release > Run workflow
+#
+# The version comes from VERSION in tailscale-unifi-access.sh, so raise that
+# first. It stops if that version is already released.
+name: Release
+
+on:
+  workflow_dispatch:
+
+# Needed to create the tag and the release.
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this from main"; exit 1; }
+
+          # Read both scripts from the exact commit that is being released, and
+          # check that they are not broken.
+          for file in install.sh tailscale-unifi-access.sh; do
+            gh api -H "Accept: application/vnd.github.raw" \
+              "repos/$GH_REPO/contents/$file?ref=$GITHUB_SHA" > "$file"
+            sh -n "$file"
+          done
+
+          version="$(sed -n 's/^VERSION="\([0-9.]*\)"$/\1/p' tailscale-unifi-access.sh)"
+          [ -n "$version" ] || { echo "::error::No VERSION found"; exit 1; }
+          if gh api "repos/$GH_REPO/git/ref/tags/v$version" >/dev/null 2>&1; then
+            echo "::error::v$version already exists. Raise VERSION first."
+            exit 1
+          fi
+
+          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --generate-notes
