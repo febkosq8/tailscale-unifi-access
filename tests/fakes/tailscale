@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fake tailscale: a version, and a status from the files "ts" and "ts.json".
+case "$*" in
+    version) echo 1.92.3; echo "  tailscale commit: abc" ;;
+    "status --json") cat "$FAKE/ts.json" ;;
+    status) exit "$(cat "$FAKE/ts")" ;;
+    *) exit 1 ;;
+esac

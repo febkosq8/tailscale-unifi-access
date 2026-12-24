@@ -3,18 +3,29 @@
 #
 # The version comes from VERSION in tailscale-unifi-access.sh, so raise that
 # first. It stops if that version is already released.
+#
+# The tests run first, on the same commit. If they fail, nothing is released.
+#
+# Both scripts are attached to the release, because the install command in the
+# README downloads them from the latest release, not from main.
 name: Release
 
 on:
   workflow_dispatch:
 
-# Needed to create the tag and the release.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   release:
+    needs: test  # starts only if every test passed
     runs-on: ubuntu-latest
+    # Needed to create the tag and the release.
+    permissions:
+      contents: write
     steps:
       - name: Create the release
         env:
@@ -38,4 +49,5 @@ jobs:
             exit 1
           fi
 
-          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --generate-notes
+          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --generate-notes \
+            install.sh tailscale-unifi-access.sh

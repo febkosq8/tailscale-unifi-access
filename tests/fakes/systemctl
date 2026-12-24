@@ -1,0 +1,11 @@
+#!/bin/sh
+# Fake systemctl. Like the real one, it remembers if the timer runs, and starting
+# the service runs the command in the startup file.
+case "$*" in
+    "restart tailscale-unifi-access.timer") touch "$FAKE/timer" ;;
+    "disable --now tailscale-unifi-access.timer") rm -f "$FAKE/timer" ;;
+    "is-active tailscale-unifi-access.timer") test -e "$FAKE/timer" ;;
+    "restart tailscale-unifi-access.service")
+        # shellcheck disable=SC2046  # the command and its options are separate words
+        exec $(sed -n 's/^ExecStart=//p' "$TS_ACCESS_UNITS/tailscale-unifi-access.service") ;;
+esac

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Fake ip: one internet connection, six local networks, and Tailscale in TUN mode.
+case "$*" in
+    "link show tailscale0") ;;
+    "-4 route show scope link")
+        echo "203.0.113.0/24 dev eth6 proto kernel src 203.0.113.10"
+        for network in 10:br0 20:br20 30:br30 40:br40 50:br50 60:br60; do
+            number="${network%:*}"
+            echo "192.168.$number.0/24 dev ${network#*:} proto kernel src 192.168.$number.1"
+        done ;;
+    *) exit 1 ;;
+esac

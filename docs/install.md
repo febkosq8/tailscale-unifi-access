@@ -7,7 +7,7 @@ Run these commands as root on the gateway, for example over SSH. Tailscale must 
 ## Install with questions
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh
 ```
 
 1. Look at the **Sanity check** section. If a row says `No`, the install stops, says how to fix it, and changes nothing. Only the tailnet name is optional, because it is just for DNS.
@@ -26,16 +26,16 @@ Add options after `sh -s --` to answer the questions in advance:
 
 ```sh
 # Give every local network access, and ask nothing
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh -s -- --yes --allow all
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh -s -- --yes --allow all
 
 # Give only two networks access, block the others, and ask nothing
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh -s -- --yes --allow Main,Office
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh -s -- --yes --allow Main,Office
 
 # The same, and add Tailscale names too
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh -s -- --yes --allow Main,Office --api-key 'paste-your-key-here'
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh -s -- --yes --allow Main,Office --api-key 'paste-your-key-here'
 
 # Add Tailscale names, but still ask about the networks
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh -s -- --api-key 'paste-your-key-here'
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh -s -- --api-key 'paste-your-key-here'
 ```
 
 ### Options

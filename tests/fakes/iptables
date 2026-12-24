@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+# Fake iptables. helpers.sh copies it to ip6tables and both "-restore" names too.
+# It keeps the rules in fw4.json or fw6.json, and refuses what the real one
+# refuses, such as a rule for a missing chain or removing a chain in use.
+import json
+import os
+import sys
+
+name = os.path.basename(sys.argv[0])
+store = "%s/fw%s.json" % (os.environ["FAKE"], "6" if name.startswith("ip6") else "4")
+BUILT_IN = ("FORWARD", "POSTROUTING")
+
+if os.path.exists(store):
+    with open(store) as file:
+        tables = json.load(file)
+else:
+    tables = {"mangle": {"FORWARD": []}, "nat": {"POSTROUTING": []}}
+
+
+def die(message):
+    print("fake %s: %s" % (name, message), file=sys.stderr)
+    sys.exit(1)
+
+
+def check_target(table, rule):
+    target = rule.split("-j ")[1].split()[0]
+    if target not in ("RETURN", "DROP", "MASQUERADE") and target not in tables[table]:
+        die("no chain " + target)
+
+
+if name.endswith("restore"):
+    if sys.argv[1:] != ["--noflush"]:
+        die("without --noflush this would remove every other rule")
+    table = None
+    for line in sys.stdin.read().splitlines():
+        if line.startswith("*"):
+            table = line[1:]
+        elif line.startswith(":"):
+            chain = line[1:].split()[0]
+            if chain in BUILT_IN:
+                die("this would empty " + chain)
+            tables[table][chain] = []
+        elif line.startswith("-A "):
+            _, chain, rule = line.split(" ", 2)
+            check_target(table, rule)
+            tables[table][chain].append(rule)
+        elif line != "COMMIT":
+            die("bad line: " + line)
+else:
+    if sys.argv[1] != "-t":
+        die("no table given")
+    table, action, chain = sys.argv[2:5]
+    rest = sys.argv[5:]
+    if chain not in tables[table]:
+        die("no chain " + chain)
+    rules = tables[table][chain]
+    if action == "-I":
+        rest = rest[1:]  # the position, which is always 1
+    rule = " ".join(rest)
+    if action == "-S":
+        print("-P %s ACCEPT" % chain if chain in BUILT_IN else "-N " + chain)
+        for rule in rules:
+            print("-A", chain, rule)
+    elif action == "-C":
+        sys.exit(0 if rule in rules else 1)
+    elif action == "-A":
+        check_target(table, rule)
+        rules.append(rule)
+    elif action == "-I":
+        check_target(table, rule)
+        rules.insert(0, rule)
+    elif action == "-D":
+        if rule not in rules:
+            die("no such rule")
+        rules.remove(rule)
+    elif action == "-F":
+        rules.clear()
+    elif action == "-X":
+        used = any("-j " + chain in rule for each in tables[table].values() for rule in each)
+        if rules or used:
+            die("chain is in use")
+        del tables[table][chain]
+    else:
+        die("unknown action " + action)
+
+with open(store, "w") as file:
+    json.dump(tables, file)

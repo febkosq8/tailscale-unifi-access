@@ -30,6 +30,11 @@
 #   --verbose, -v          also show [DEBUG] lines: what it runs and finds. They
 #                          never show the API key.
 #
+# Options for "uninstall":
+#   --api-key KEY          remove the UniFi DNS policy too, without asking
+#   --yes, -y              ask nothing, and leave the DNS policy unless there is
+#                          an --api-key
+#
 # Options for "install". Each one answers a question, so it is not asked:
 #   --allow all            no limit, every local network gets access
 #   --allow Core,Office    limit access to these networks: use names, address
@@ -44,7 +49,7 @@
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.3.0"
+VERSION="0.4.0"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -608,14 +613,15 @@ unifi_api() {
 }
 
 # Print the server that our domain is forwarded to, or nothing if there is no
-# such policy. UniFi returns the policies in pages, so go through all of them.
+# such policy. "find_forward id" prints the ID of the policy instead. UniFi
+# returns the policies in pages, so go through all of them.
 find_forward() {
     offset=0
     while :; do
         page="$(unifi_api GET "/sites/$site/dns/policies?offset=$offset&limit=200")" || return 1
-        echo "$page" | jq -r --arg d "$domain" '
+        echo "$page" | jq -r --arg d "$domain" --arg want "${1:-server}" '
             .data[] | select(.type == "FORWARD_DOMAIN" and .domain == $d)
-            | .ipAddress + (if .enabled == false then " (turned off)" else "" end)' || return 1
+            | if $want == "id" then .id else .ipAddress + (if .enabled == false then " (turned off)" else "" end) end' || return 1
         offset=$((offset + 200))
         [ "$offset" -lt "$(echo "$page" | jq -r '.totalCount // 0')" ] || break
     done
@@ -687,6 +693,40 @@ add_dns() {
     current="$(find_forward)" || current=""
     [ "$current" = "$TS_DNS" ] || { reason="Could not confirm that UniFi saved the DNS policy."; finish Failed; return 1; }
     finish Added
+}
+
+# Remove the DNS policy again. Run prepare_dns first. It only removes a policy
+# that sends our tailnet name to Tailscale's DNS server, and nothing else.
+remove_dns() {
+    begin "DNS policy for $domain"
+    case "$current" in
+        "") finish "Not there"; return 0 ;;
+        "$TS_DNS" | "$TS_DNS (turned off)") ;;
+        *) reason="UniFi forwards $domain to another server."; finish "Not removed"; return 1 ;;
+    esac
+    id="$(find_forward id)" || id=""
+    case "$id" in
+        "" | *[!A-Za-z0-9-]*) reason="Could not find the DNS policy."; finish Failed; return 1 ;;
+    esac
+    unifi_api DELETE "/sites/$site/dns/policies/$id" >/dev/null ||
+        { reason="UniFi refused to remove the DNS policy."; finish Failed; return 1; }
+    # Look again, so Removed means that it is really gone.
+    current="$(find_forward)" || current=unknown
+    [ -z "$current" ] || { reason="Could not confirm that the DNS policy is gone."; finish Failed; return 1; }
+    finish Removed
+}
+
+# Ask before the uninstall whether to remove the DNS policy too. The API key is
+# never saved, so it is needed again. The answer ends up in "dns": yes or no.
+ask_remove_dns() {
+    dns=no
+    if [ "$YES" = yes ] && [ -z "$KEY_DNS" ]; then return 0; fi
+    if ! find_domain; then
+        error "$reason The DNS policy is not removed."
+    elif [ "$KEY_DNS" = yes ] ||
+        yes_no "Remove the UniFi DNS policy for $domain too, using a UniFi API key?"; then
+        if prepare_dns; then dns=yes; else error "$reason The DNS policy is not removed."; fi
+    fi
 }
 
 # Ask at the start of the install whether to set up DNS too, and test the key
@@ -799,14 +839,14 @@ while [ $# -gt 0 ]; do
     case "$command $1" in
         "apply auto") AUTO=yes ;;
         *" --verbose" | *" -v") VERBOSE=yes ;;
-        "install --yes" | "install -y") YES=yes ;;
+        "install --yes" | "install -y" | "uninstall --yes" | "uninstall -y") YES=yes ;;
         "install --dns") WANT_DNS=yes ;;
         "install --no-dns") WANT_DNS=no ;;
         "install --allow")
             [ -n "${2:-}" ] || die "--allow needs a value: all, or networks such as Core,Office"
             ALLOW="$2"
             shift ;;
-        "install --api-key" | "dns --api-key")
+        "install --api-key" | "dns --api-key" | "uninstall --api-key")
             # Another option here means that the key was forgotten.
             case "${2:-}" in "" | --*) die "--api-key needs a value: your UniFi API key" ;; esac
             key="$2"
@@ -817,7 +857,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$WANT_DNS" ] || WANT_DNS="$KEY_DNS"
-if [ "$YES" = yes ]; then
+if [ "$command $YES" = "install yes" ]; then
     # No silent default here, because it would open Tailscale to every network.
     [ -n "$ALLOW" ] || die "--yes needs --allow all, or --allow with networks such as Core,Office"
     [ -n "$WANT_DNS" ] || WANT_DNS=no
@@ -908,8 +948,16 @@ case "$command" in
         success "Turned off. Your choices are kept. To turn it back on, run: $SCRIPT enable"
         ;;
     uninstall)
+        # Ask first. Nothing is removed until the questions are answered.
+        section "Options"
+        ask_remove_dns
+        [ "$dns" = yes ] || info "The DNS policy stays, if there is one."
+
         section "Uninstall"
         disable
+        # A problem with DNS does not stop the rest.
+        problem=""
+        [ "$dns" != yes ] || remove_dns || problem="$reason"
         begin "Files removed"
         debug "Removing both startup files from $UNITS, and our files from $DIR"
         rm -f "$UNITS/tailscale-unifi-access.timer" "$UNITS/tailscale-unifi-access.service"
@@ -920,8 +968,11 @@ case "$command" in
         systemctl daemon-reload
         finish
         show_tasks
+        [ -z "$problem" ] || error "$problem The DNS policy stays."
         success "Removed. Tailscale itself is not changed."
-        info "A UniFi DNS policy stays, under Settings > Policy Engine > Policy Table."
+        if [ "$dns" = no ] || [ -n "$problem" ]; then
+            info "To remove a DNS policy by hand: UniFi Network > Settings > Policy Engine > Policy Table"
+        fi
         ;;
     *) die "use: install | apply | check | dns | status | disable | enable | uninstall" ;;
 esac

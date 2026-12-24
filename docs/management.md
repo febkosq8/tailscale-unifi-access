@@ -2,11 +2,7 @@
 
 [Back to the README](../README.md)
 
-Run every command as root on the gateway, like this:
-
-```sh
-/data/tailscale-unifi-access/tailscale-unifi-access.sh check
-```
+Run every command as root on the gateway.
 
 | I want to | Command |
 | --- | --- |
@@ -26,7 +22,11 @@ To see what a command does in detail, add `--verbose` or `-v`, such as `check --
 
 Every command first says if a newer [release](https://github.com/febkosq8/tailscale-unifi-access/releases) is available. It never updates by itself. "Could not check for a newer version" means that GitHub could not be reached, and the command still runs.
 
-## check
+## Check
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh check
+```
 
 **Use it** after an install, a UniFi or Tailscale update, or when something does not work. It changes nothing.
 
@@ -36,7 +36,11 @@ It shows the sanity checks, the last run, and then a table with one row per test
 - **A row says `FAIL`:** see [Troubleshooting](troubleshooting.md#a-check-says-fail).
 - **It is turned off with `disable`:** several rows say `FAIL`, which is normal.
 
-## status
+## Status
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh status
+```
 
 **Use it** for a quick look at the record of the last run. It changes nothing and tests nothing, so use `check` to see if it really works.
 
@@ -47,7 +51,11 @@ It shows the sanity checks, the last run, and then a table with one row per test
 | `last_run` | When it last ran, in UTC. While it is on, this is about a minute ago at most |
 | `allowed_networks` | The allowed networks, or `all` |
 
-## install
+## Install
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh install
+```
 
 **Use it** to change which networks have access, or to go from everyone to specific networks and back.
 
@@ -58,7 +66,11 @@ It shows the current setup first, then asks everything again. Your new answers r
 - **You added a network in UniFi:** if you limited access, it is blocked until you run `install` and allow it. Without a limit, it gets access by itself within about a minute.
 - **You changed a network's address range:** if you limited access, run `install` again, because the old range is the one that was saved.
 
-## dns
+## DNS
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh dns
+```
 
 **Use it** to add [Tailscale names](dns.md) if you skipped them during the install. It asks for a UniFi API key, or takes one with `--api-key`. It does not change who has access.
 
@@ -66,20 +78,32 @@ It shows the current setup first, then asks everything again. Your new answers r
 - **Your domain is forwarded to another server:** it leaves that policy alone and shows the steps to do it by hand.
 - **The key does not work:** nothing changes, and it shows the steps to do it by hand.
 
-## disable
+## Disable
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh disable
+```
 
 **Use it** to turn everything off for a while, for example to see if this script causes a problem. It stops the timer and removes the rules. It stays off after a reboot, and your choices are kept.
 
 > [!WARNING]
 > If you limited access, `disable` and `uninstall` remove the block as well as the access. Other networks may then be able to reach Tailscale.
 
-## enable
+## Enable
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh enable
+```
 
 **Use it** to turn it back on after `disable`, with the same networks as before. It is also safe to run when it is already on, and is the first thing to try when a check fails.
 
 It asks nothing. If it says `no networks saved`, run `install` instead.
 
-## apply
+## Apply
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh apply
+```
 
 **Use it** if UniFi cleared the rules and you do not want to wait for the timer. You rarely need it, because the timer does the same every minute.
 
@@ -87,16 +111,40 @@ After `disable`, use `enable` instead. `apply` would only put the rules back unt
 
 ## Upgrading
 
-Run the [installation command](install.md) again. It downloads the latest version, then asks its questions again. Your networks keep working while you answer.
+```sh
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh
+```
+
+Run the [installation command](install.md) again. It downloads the latest [release](https://github.com/febkosq8/tailscale-unifi-access/releases), then asks its questions again. Your networks keep working while you answer.
 
 - **To keep the same networks:** give the same answers again. `status` shows what they were.
 - **If you stop before the final `Y`:** the new version stays, with your old networks.
 
-## uninstall
+## Uninstall
+
+```sh
+/data/tailscale-unifi-access/tailscale-unifi-access.sh uninstall
+```
 
 **Use it** to remove this for good. It stops the timer, and removes the rules and every file listed below. The script itself is one of them, so no command works after this. To use it again, run the [installation command](install.md).
 
-It does not remove Tailscale, the UniFi DNS policy or the UniFi API key. To remove the policy, delete it in UniFi under **Settings > Policy Engine > Policy Table**. The warning under [disable](#disable) applies here too.
+It first asks if you want to remove the UniFi DNS policy for [Tailscale names](dns.md) too. This needs a UniFi API key again, because the key is never saved.
+
+- **You press Enter:** the DNS policy stays, and everything else is removed.
+- **You type `y` and give a key:** the policy for your tailnet name is removed, even if you made it by hand. A policy that points to another DNS server is left alone.
+- **The key does not work:** the DNS policy stays, and everything else is still removed.
+
+To answer in advance:
+
+```sh
+# Remove the DNS policy too
+/data/tailscale-unifi-access/tailscale-unifi-access.sh uninstall --api-key 'paste-your-key-here'
+
+# Ask nothing, and leave the DNS policy
+/data/tailscale-unifi-access/tailscale-unifi-access.sh uninstall --yes
+```
+
+It does not remove Tailscale or the UniFi API key. The warning under [disable](#disable) applies here too.
 
 ## Files on the gateway
 

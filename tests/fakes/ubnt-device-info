@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fake ubnt-device-info, the command that only UniFi gateways have.
+case "$*" in
+    model) echo "Fake Gateway" ;;
+    firmware_detail) cat "$FAKE/os" ;;
+    *) exit 1 ;;
+esac

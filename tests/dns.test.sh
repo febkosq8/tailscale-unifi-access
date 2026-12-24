@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# The "dns" command. The names and policies are made up, and nothing is sent.
+# shellcheck source=tests/helpers.sh
+. "$(dirname "$0")/helpers.sh"
+
+SCRIPT="$ROOT/tailscale-unifi-access.sh"
+mkdir -p "$APP"
+cp "$SCRIPT" "$APP/"
+
+# Start with more policies than fit on one page of UniFi's answer.
+jq -n '[range(230) | {type: "A_RECORD", domain: "host\(.).lan", ipAddress: "192.168.10.5"}]' > "$T/dns.json"
+count() { [ "$(jq length "$T/dns.json")" = "$1" ]; }
+type_key() { run dns < <(printf '%s\n' "$1"); }
+
+type_key ""
+stopped && matches 'example-name.ts.net$' && shows "To add it by hand" && [ ! -e "$T/argv" ]
+ok "Enter skips it, and shows how to do it by hand"
+type_key badkey
+stopped && shows "key did not work"
+ok "a wrong key is reported"
+type_key 'a"b'
+stopped && shows "does not look like"
+ok "a key with odd characters is refused"
+run dns --api-key badkey
+stopped && shows "key did not work"
+ok "a wrong --api-key is reported"
+touch "$T/twosites"
+type_key $KEY
+rm "$T/twosites"
+stopped && shows "one UniFi site" && count 230
+ok "two UniFi sites are refused"
+touch "$T/refuse"
+type_key $KEY
+rm "$T/refuse"
+stopped && has "$DNS_TASK" Failed && shows "UniFi refused" && count 230
+ok "a refused policy is reported"
+echo '{}' > "$T/ts.json"
+type_key $KEY
+stopped && shows "Could not read your tailnet" && count 230
+ok "without a tailnet name, it shows how to do it by hand"
+echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$T/ts.json"
+
+run dns --api-key $KEY
+worked && has "$DNS_TASK" Added && ! shows "paste a key" && count 231
+ok "--api-key adds the policy without asking"
+jq -e '.[230] | del(.id) == {type: "FORWARD_DOMAIN", enabled: true, domain: "example-name.ts.net", ipAddress: "100.100.100.100"}' "$T/dns.json" > /dev/null
+ok "the policy has the right values"
+type_key $KEY
+worked && has "$DNS_TASK" "Already there" && count 231
+ok "a second time adds nothing, even with the policy on page 2"
+[ -s "$T/argv" ] && ! shows $KEY && ! grep -rq $KEY "$T/argv" "$T/data" "$T/units"
+ok "the key is not shown, saved or in a command line"
+python3 "$ROOT/tests/terminal.py" "$SCRIPT" $KEY > "$T/out" 2>&1
+code=$?
+worked && shows "$DNS_TASK"
+ok "a real terminal hides the key while it is typed"
+
+forward() { echo "[{\"type\":\"FORWARD_DOMAIN\",\"enabled\":$2,\"domain\":\"example-name.ts.net\",\"ipAddress\":\"$1\"}]" > "$T/dns.json"; }
+forward 9.9.9.9 true
+type_key $KEY
+stopped && shows "to 9.9.9.9. Left as it is" && count 1
+ok "a policy for another DNS server is left alone"
+forward 100.100.100.100 false
+type_key $KEY
+stopped && shows "turned off" && count 1
+ok "a policy that is turned off is reported"

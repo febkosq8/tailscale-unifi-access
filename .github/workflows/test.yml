@@ -1,0 +1,63 @@
+# Checks both scripts on every push to main. The Release workflow runs this too,
+# and makes no release if it fails.
+#
+# The tests run the real scripts on a pretend gateway, so they do not need UniFi.
+# To run them on your own computer: ./tests/run.sh
+name: Test
+
+on:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # ShellCheck finds common mistakes in shell scripts. SC3044 is off because it
+      # takes our own "enable" function for a bash command.
+      - name: ShellCheck
+        run: |
+          shellcheck -x -S warning -e SC3044 *.sh tests/run.sh tests/*.test.sh \
+            tests/fakes/id tests/fakes/ip tests/fakes/systemctl tests/fakes/tailscale tests/fakes/ubnt-device-info
+
+      # One step for each test file. "!cancelled()" runs the rest too if one fails,
+      # so you see every problem at once. The job still fails.
+      - name: Install with questions
+        if: ${{ !cancelled() }}
+        run: bash tests/install.test.sh
+
+      - name: Install with options
+        if: ${{ !cancelled() }}
+        run: bash tests/options.test.sh
+
+      - name: Sanity checks
+        if: ${{ !cancelled() }}
+        run: bash tests/sanity.test.sh
+
+      - name: Commands, updates and verbose
+        if: ${{ !cancelled() }}
+        run: bash tests/commands.test.sh
+
+      - name: DNS policy
+        if: ${{ !cancelled() }}
+        run: bash tests/dns.test.sh
+
+      - name: Uninstall
+        if: ${{ !cancelled() }}
+        run: bash tests/uninstall.test.sh
+
+      - name: Every test file has a step
+        if: ${{ !cancelled() }}
+        run: |
+          for file in tests/*.test.sh; do
+            grep -qF "run: bash $file" .github/workflows/test.yml || { echo "::error::Add a step for $file"; exit 1; }
+          done

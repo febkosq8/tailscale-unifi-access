@@ -21,9 +21,9 @@
 # Stop on any error (-e) and on any variable that was never set (-u).
 set -eu
 
-# Where to download from, where to save, and where to read answers from.
+# Where to download from (the latest release), where to save, and where to read answers from.
 # The TS_ACCESS_* variables are only for testing.
-URL="${TS_ACCESS_URL:-https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main}"
+URL="${TS_ACCESS_URL:-https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download}"
 DIR="${TS_ACCESS_DIR:-/data/tailscale-unifi-access}"
 TTY="${TS_ACCESS_TTY:-/dev/tty}"
 

@@ -2,6 +2,22 @@
 
 [Back to the README](../README.md)
 
+## Do I need this?
+
+Maybe not. Tailscale has its own way to connect local networks, called subnet routes. The [tailscale-unifi routing guide](https://github.com/SierraSoftworks/tailscale-unifi#can-i-automatically-route-traffic-from-machines-on-my-local-network-to-tailscale-endpoints) shows how to turn it on.
+
+| | Subnet routes | This script |
+| --- | --- | --- |
+| Local devices can reach Tailscale devices | Yes | Yes |
+| Tailscale devices can reach local devices | Yes, if your Tailscale access controls allow it | Not added |
+| Address that the Tailscale device sees | The local device's own | The gateway's |
+| Setup in the Tailscale admin console | Routes must be approved | None |
+| Setup on the other Tailscale devices | They must accept routes, which is off by default on Linux | None |
+| Blocks the networks you do not choose | No | Yes, if you limit access |
+| Can set up Tailscale names in UniFi | No | Yes |
+
+Use subnet routes if you want connections in both directions, or need to see which local device is connecting. Use this script if local devices only need to reach Tailscale, or if you want to block some networks.
+
 ## Why not use a UniFi firewall policy?
 
 Tailscale's own firewall rules can run before UniFi's, so a UniFi policy may not stop a local network from reaching Tailscale. If you limit access, this script adds its own block.

@@ -19,7 +19,7 @@ Tailscale must already be running on the gateway. Follow the [tailscale-unifi in
 Run this as root on the gateway. It checks the gateway first, then asks what to set up. Nothing changes until you confirm.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/febkosq8/tailscale-unifi-access/main/install.sh | sh
+curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh
 ```
 
 See the [installation guide](docs/install.md) for each step, the options to install without questions, and how to test it.

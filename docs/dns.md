@@ -28,6 +28,8 @@ The installer takes [the same option](install.md#options). It may leave the key 
 
 If your domain already has a forward policy, the script leaves it alone. DNS may pause for a second or two when the policy is added.
 
+To remove the policy again, say yes when [`uninstall`](management.md#uninstall) asks, or delete it in UniFi.
+
 ## By hand
 
 1. In UniFi Network, open **Settings > Policy Engine > Policy Table**.

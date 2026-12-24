@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+# Fake curl. It plays the UniFi API and GitHub's "latest release" page. The real
+# curl only gets file:// addresses, so the tests never use the internet.
+import json
+import os
+import re
+import sys
+
+folder = os.environ["FAKE"]
+args = sys.argv[1:]
+url = args[-1]
+
+
+def exists(name):
+    return os.path.exists(folder + "/" + name)
+
+
+def refuse(code=22):
+    print("fake curl: refused", file=sys.stderr)
+    sys.exit(code)
+
+
+if any(arg.startswith("file://") for arg in args):
+    os.execv("/usr/bin/curl", ["curl"] + args)
+
+if url.endswith("/releases/latest"):
+    if not exists("latest"):
+        refuse(28)
+    with open(folder + "/latest") as file:
+        print(file.read().strip(), end="")
+    sys.exit()
+
+if not url.startswith("https://127.0.0.1/proxy/network/integration/v1/"):
+    refuse(6)
+
+# Keep the command line, so a test can check that the key is not in it.
+with open(folder + "/argv", "a") as file:
+    file.write(" ".join(args) + "\n")
+if sys.stdin.read() != 'header = "X-API-KEY: goodkey-123"\n':
+    refuse()
+
+store = folder + "/dns.json"
+policies = []
+if exists("dns.json"):
+    with open(store) as file:
+        policies = json.load(file)
+
+
+def save(new):
+    with open(store, "w") as file:
+        json.dump(new, file)
+
+
+path = url.split("/integration/v1", 1)[1]
+method = args[args.index("-X") + 1]
+if path.startswith("/sites?"):
+    sites = [{"id": "aaaa-1111"}] + ([{"id": "bbbb-2222"}] if exists("twosites") else [])
+    print(json.dumps({"totalCount": len(sites), "data": sites}))
+elif not path.startswith("/sites/aaaa-1111/dns/policies"):
+    refuse()
+elif method == "GET":
+    offset = int(re.search(r"offset=(\d+)", path)[1])
+    print(json.dumps({"totalCount": len(policies), "data": policies[offset:offset + 200]}))
+elif exists("refuse"):
+    refuse()
+elif method == "POST":
+    policy = json.loads(args[args.index("-d") + 1])
+    save(policies + [dict(policy, id="new-%d" % len(policies))])
+elif method == "DELETE":
+    wanted = path.rsplit("/", 1)[1]
+    if not any(policy.get("id") == wanted for policy in policies):
+        refuse()
+    save([policy for policy in policies if policy.get("id") != wanted])
+else:
+    refuse()
