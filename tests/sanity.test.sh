@@ -62,7 +62,9 @@ refused "Tailscale status" "Not connected" No && run check && shows "run: tailsc
 ok "Tailscale that is not connected is refused"
 echo 0 > "$T/ts"
 
-mv "$T/bin/tailscale" "$T/real/"
+# Exit code 127 means "command not found". Without a fake, a real Tailscale on this
+# computer would run instead.
+replace tailscale 'exit 127'
 refused Tailscale "Not installed" No && run check && shows "Install Tailscale first" && ! shows "run: tailscale up"
 ok "a missing Tailscale is refused, with only the first fix"
 restore tailscale

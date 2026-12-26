@@ -2,9 +2,23 @@
 
 [Back to the README](../README.md)
 
+## The download failed
+
+- **`download failed`:** the gateway could not get the file from GitHub. Check that the gateway has internet and can look up `github.com`, then run the command again.
+- **`the download is not complete` or `bad download`:** the file was damaged on the way. Run the command again.
+
+If it was installed before, the old version and your networks are not changed.
+
+## This gateway is not ready
+
+The **Sanity check** table has a row that says `No`. The `[INFO]` line below the table says how to fix the first problem. Fix it, then run the same command again.
+
 ## A check says FAIL
 
-Run `/data/tailscale-unifi-access/tailscale-unifi-access.sh enable`, then run `check` again. If it still fails, look at the recent runs:
+- **`Local networks found`:** wait a minute, then run `check` again. After a restart, the networks may not be up yet.
+- **Only `is a network here`:** the address range of that network changed, or the network is gone. Run `install` and choose the networks again.
+
+For any other row, run `/data/tailscale-unifi-access/tailscale-unifi-access.sh enable`, then run `check` again. If it still fails, look at the recent runs:
 
 ```sh
 journalctl -u tailscale-unifi-access.service -n 10 --no-pager

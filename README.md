@@ -40,8 +40,10 @@ This needs UniFi OS 2 or later, and a UniFi gateway where Tailscale runs in TUN 
 
 ## Disclaimer
 
+> [!WARNING]
+> This runs as root and changes the firewall of your gateway. Read the scripts before you run them, and keep a way to reach the gateway from your local network.
+
 - This is a personal project, shared as is, with no warranty. Use it at your own risk.
-- It runs as root and changes firewall rules on your gateway. Read the scripts before you run them, and keep a way to reach the gateway from your local network.
 - Do not rely on it as your only protection. Use Tailscale's access controls as well.
 - UniFi and Tailscale updates can change how this works. Run `check` after each one.
 - This project is not affiliated with or endorsed by Ubiquiti, Tailscale or Sierra Softworks. UniFi and Tailscale are trademarks of their owners.

@@ -16,8 +16,10 @@ type_key ""
 stopped && matches 'example-name.ts.net$' && shows "To add it by hand" && [ ! -e "$T/argv" ]
 ok "Enter skips it, and shows how to do it by hand"
 type_key badkey
-stopped && shows "key xxxxxxxx did not work"
-ok "a wrong key is reported"
+stopped &&
+    shows "key xxxxxxxx did not work" &&
+    [ "$(grep -c '==> API key' "$T/out")" -gt 1 ]
+ok "a wrong key is reported, and asked again"
 type_key 'a"b'
 stopped && shows "does not look like"
 ok "a key with odd characters is refused"
@@ -50,17 +52,33 @@ worked && has "$DNS_TASK" "Already there" && count 231
 ok "a second time adds nothing, even with the policy on page 2"
 [ -s "$T/argv" ] && ! shows $KEY && ! grep -rq $KEY "$T/argv" "$T/data" "$T/units"
 ok "the key is not shown, saved or in a command line"
-python3 "$ROOT/tests/terminal.py" "$SCRIPT" $KEY > "$T/out" 2>&1
+# Type the key in a terminal, with one typing mistake: an extra ? and a backspace.
+NO_COLOR=1 python3 "$ROOT/tests/terminal.py" "$SCRIPT" dns -- \
+    "to skip): " "hidden:?\x7f$KEY\n" \
+    "paste it again? (y/N)" "y\n" > "$T/out" 2>&1
 code=$?
-worked && shows "$DNS_TASK" && key_saved $KEY
+worked &&
+    shows "$DNS_TASK" &&
+    shows "to skip): $(printf 'x\b \b')${KEY//?/x}" &&
+    ! shows $KEY &&
+    key_saved $KEY
 ok "a real terminal shows an x for each character of the key"
+rm "$KEYFILE"
+python3 "$ROOT/tests/terminal.py" "$SCRIPT" dns -- "to skip):" "hidden:abc\x03" > "$T/out" 2>&1
+code=$?
+[ "$code" = 130 ] && shows "You stopped this with Ctrl-C. Nothing was changed."
+ok "Ctrl-C at the key question makes typing visible again"
+echo $KEY > "$KEYFILE"
 run dns
 worked && shows "Using the saved API key, $MASKED." && ! shows "Paste a" && ! shows $KEY
 ok "the saved key is used the next time"
 rm "$KEYFILE"
 type_key $KEY yep
-stopped && shows "nothing changed" && [ ! -e "$KEYFILE" ]
-ok "an unclear answer about saving the key stops it"
+stopped &&
+    shows "not 'yep'" &&
+    shows "nothing changed" &&
+    [ ! -e "$KEYFILE" ]
+ok "an unclear answer about saving the key is asked again, and never saves it"
 run dns --api-key $KEY --save-key
 worked && key_saved $KEY && has "API key saved" Done
 ok "--save-key saves the key without asking"

@@ -32,9 +32,67 @@ run install --yes --allow Main,Office
 restore systemctl
 stopped && has "Timer is running" FAIL && ! shows "[SUCCESS]"
 ok "an install with a failed check ends with an error"
+
+# --- A network that is gone, or no networks at all -------------------------
+
+echo 192.168.99.0/24 >> "$CONF"
+run apply
+run check
+stopped &&
+    has "192.168.99.0/24 is allowed" PASS &&
+    has "192.168.99.0/24 is a network here" FAIL &&
+    has "$MAIN is a network here" PASS &&
+    shows "not a network on this gateway now: '192.168.99.0/24'. To choose again, run:"
+ok "check finds a saved network that is gone"
+
+run install --yes --allow all
+cp "$T/fw4.json" "$T/fw4.all"
+# shellcheck disable=SC2016  # $REAL and $@ are for the fake
+replace ip '[ "$1" = link ] || exit 1; exec "$REAL" "$@"'
+run apply
+stopped &&
+    has "Rules applied" Failed &&
+    status state=failed &&
+    cmp -s "$T/fw4.all" "$T/fw4.json"
+ok "without a limit, apply fails and keeps the rules if no networks are found"
+run check
+restore ip
+stopped &&
+    has "Local networks found" FAIL &&
+    has "NAT is on" PASS &&
+    has "DNS policy" "Not checked"
+ok "check shows that no networks are found, and still tests the rest"
+
+# --- An IPv6 block that stays ----------------------------------------------
+
+echo '{"mangle": {"FORWARD": ["-o tailscale0 -j TS_LAN_GUARD"], "TS_LAN_GUARD": ["-j DROP"]}, "nat": {}}' > "$T/fw6.json"
+run check
+stopped && has "No network is blocked" FAIL
+ok "check finds an IPv6 block that should be gone"
+run install --yes --allow Main,Office
+same
+ok "a new limit gives the first setup again"
+
+# --- The help, and wrong commands ------------------------------------------
+
+# shellcheck disable=SC2016
+replace curl 'touch "$FAKE/used"'
+for try in --help -h "check --help" "install --yes -h"; do
+    # shellcheck disable=SC2086  # a command and its options
+    run $try
+    worked &&
+        [ "$(head -n 1 "$T/out")" = "Usage: tailscale-unifi-access.sh <command>" ] &&
+        shows "  --allow Main,Office " &&
+        [ ! -e "$T/used" ]
+    ok "'$try' shows only the help, without asking GitHub"
+done
 run nope
-stopped && shows "[ERROR] use: "
-ok "an unknown command is an error"
+stopped && shows "[ERROR] unknown command 'nope', use: install" && [ ! -e "$T/used" ]
+ok "an unknown command is refused, without asking GitHub"
+run
+stopped && shows "[ERROR] no command given, use: install" && [ ! -e "$T/used" ]
+ok "no command is refused, without asking GitHub"
+restore curl
 
 # --- The DNS policy, with a saved key --------------------------------------
 
@@ -57,7 +115,7 @@ ok "DNS: a policy that is turned off fails"
 policy FAIL other_server "$(forward 9.9.9.9 true)" && stopped
 ok "DNS: a policy for another server fails"
 echo oldkey-9876 > "$KEYFILE"
-policy "Not checked" not_checked '[]' && worked && shows "[ERROR] The API key olxxxxxxxx76 did not work" && ! shows oldkey
+policy "Not checked" not_checked '[]' && worked && shows "[WARN] The API key olxxxxxxxx76 did not work" && ! shows oldkey
 ok "DNS: a saved key that stopped working is a warning, not a failure"
 rm "$T/argv"
 systemctl restart tailscale-unifi-access.service
@@ -92,21 +150,104 @@ run apply
 worked && status state=active && run check && worked
 ok "the next good apply recovers"
 
+# Only looking for a rule fails, as if another program holds the firewall for long.
+# shellcheck disable=SC2016
+replace iptables 'case " $* " in *" -C "*) exit 4 ;; esac; exec "$REAL" "$@"'
+run apply
+restore iptables
+stopped &&
+    shows "could not read the rules with 'iptables'" &&
+    has "Rules applied" Failed &&
+    same
+ok "a busy firewall gives no double rules"
+run apply
+
+# --- Stopped from outside --------------------------------------------------
+
+# The fake stops the script while the rules are put in place.
+# shellcheck disable=SC2016
+replace systemctl 'case "$*" in restart*service) kill -TERM $PPID ;; esac; exec "$REAL" "$@"'
+run enable
+restore systemctl
+[ "$code" = 143 ] &&
+    has "Startup files written" Done &&
+    has "Rules applied" Stopped &&
+    shows "[WARN] A TERM signal stopped this. What is Done in the table stays. Run it again for the rest." &&
+    ! shows "Timer started"
+ok "a TERM signal shows where it stopped"
+# shellcheck disable=SC2016
+replace iptables 'case " $* " in *" -X "*) kill -HUP $PPID ;; esac; exec "$REAL" "$@"'
+run disable
+restore iptables
+[ "$code" = 129 ] &&
+    has "Timer stopped" Done &&
+    has "Access and block removed" Stopped &&
+    status state=failed
+ok "a closed terminal is recorded too"
+run enable
+same
+ok "running it again repairs it"
+# Writing the status file asks for the date, so stop the script there.
+# shellcheck disable=SC2016
+printf '#!/bin/sh\nkill -TERM $PPID\nexec /bin/date "$@"\n' > "$T/bin/date"
+chmod +x "$T/bin/date"
+run disable
+rm "$T/bin/date"
+[ "$code" = 143 ] &&
+    has "Access and block removed" Stopped &&
+    no_rules &&
+    status state=failed
+ok "disable that is stopped while it writes the status is recorded as failed"
+run enable
+
+# --- From a limit to all, while the old block stays ------------------------
+
+echo all > "$CONF"
+# shellcheck disable=SC2016
+replace iptables 'case " $* " in *" -D "* | *" -F "* | *" -X "*) exit 1 ;; esac; exec "$REAL" "$@"'
+run apply
+restore iptables
+stopped &&
+    has "Rules applied" Failed &&
+    shows "the old block is still there, or could not be checked" &&
+    ! shows "[SUCCESS]" &&
+    status state=failed &&
+    grep -q "192.168.30.0/24 -j MASQUERADE" "$T/fw4.json"
+ok "from a limit to all, a block that stays is a failure, and the new access rules stay"
+systemctl restart tailscale-unifi-access.service
+status state=active && ! grep -q TS_LAN_GUARD "$T/fw4.json" "$T/fw6.json"
+ok "the next timer run removes that block"
+cp "$T/conf.before" "$CONF"
+run apply
+
 # --- Disable and enable ----------------------------------------------------
 
 run disable
-worked && sections Disable && has Task Status && has "Timer stopped" Done && has "Access and block removed" Done &&
+worked && sections Disable && has Task Status && shows "[WARN] The block goes too" && has "Timer stopped" Done && has "Access and block removed" Done &&
     no_rules && [ ! -e "$T/timer" ] && status state=disabled && status "allowed_networks=$MAIN $OFFICE"
 ok "disable removes the rules, and keeps the choice"
 run enable
 worked && sections Enable && has "Startup files written" Done && has "Rules applied" Done && has "Timer started" Done && same
 ok "enable puts everything back"
-# shellcheck disable=SC2016
-replace iptables 'case " $* " in *" -D "*) exit 1 ;; esac; exec "$REAL" "$@"'
+for command in iptables ip6tables; do
+    # shellcheck disable=SC2016
+    replace $command 'case " $* " in *" -D "*) exit 1 ;; esac; exec "$REAL" "$@"'
+    run disable
+    restore $command
+    stopped &&
+        has "Timer stopped" Done &&
+        has "Access and block removed" Failed &&
+        shows "still there"
+    ok "rules that $command cannot remove are not called removed"
+    run enable
+done
+replace iptables 'exit 4'
 run disable
 restore iptables
-stopped && has "Timer stopped" Done && has "Access and block removed" Failed && shows "could not remove"
-ok "rules that stay are not called removed"
+stopped &&
+    has "Access and block removed" Failed &&
+    shows "or could not be checked"
+ok "rules that cannot be read are not called removed"
 touch "$T/timer"
 # shellcheck disable=SC2016
 replace systemctl '[ "$1" != disable ] || exit 1; exec "$REAL" "$@"'
@@ -123,7 +264,7 @@ update() {
     echo "$2" > "$T/latest"
     run check
     rm "$T/latest"
-    worked && head -n 1 "$T/out" | grep -qF "[INFO] $3"
+    worked && head -n 1 "$T/out" | grep -qF "$3"
     ok "update: $1"
 }
 # A version with a bigger middle number, such as 0.14.0 for 0.4.0.
@@ -135,7 +276,7 @@ update "an older release" "$RELEASES/tag/v0.0.1" "Up to date: $VERSION is newer"
 update "no release yet" "$RELEASES" "Could not check"
 update "an odd answer" "$RELEASES/tag/v1;id" "Could not check"
 run check
-worked && head -n 1 "$T/out" | grep -qF "[INFO] Could not check"
+worked && head -n 1 "$T/out" | grep -qF "[WARN] Could not check"
 ok "update: no internet does not fail the check"
 
 echo "$RELEASES/tag/v$newer" > "$T/latest"
@@ -154,6 +295,37 @@ restore curl
 [ ! -e "$T/used" ]
 ok "update: the timer never looks"
 
+# --- Changes and colors ----------------------------------------------------
+
+run apply
+worked &&
+    shows "[RUN] iptables-restore -w 5 --noflush, with these rules:" &&
+    shows "        -A TS_LAN_GUARD -j DROP" &&
+    shows "        -A TS_LAN_NAT -s $OFFICE -j MASQUERADE"
+ok "apply shows the rules before it loads them"
+run enable
+worked &&
+    shows "[RUN] Writing the file '$T/units/tailscale-unifi-access.timer'." &&
+    shows "[RUN] systemctl restart tailscale-unifi-access.service"
+ok "enable shows each change"
+
+ESC="$(printf '\033')"
+rm "$T/timer"
+terminal() { python3 "$ROOT/tests/terminal.py" "$APP/tailscale-unifi-access.sh" check > "$T/out" 2>&1; }
+terminal
+shows "${ESC}[31mFAIL" && shows "${ESC}[33m[WARN]${ESC}[0m"
+ok "a terminal gets colors"
+sed "s/$ESC\[[0-9]*m//g" "$T/out" |
+    awk '/^[+]/ { w = length($0) } /^[|]/ { rows++; if (length($0) != w) bad = 1 } END { exit bad || !rows }'
+ok "table columns stay lined up with colors"
+NO_COLOR=1 terminal
+has "Timer is running" FAIL && ! shows "$ESC"
+ok "NO_COLOR=1 turns colors off"
+run check
+has "Timer is running" FAIL && ! shows "$ESC"
+ok "without a terminal there are no colors"
+touch "$T/timer"
+
 # --- Verbose ---------------------------------------------------------------
 
 run check
@@ -165,9 +337,9 @@ worked && same && has "$DNS_TASK" Added && shows "[DEBUG] Downloading" && shows 
 ok "--verbose shows the download, networks, API calls and tests"
 ! shows $KEY
 ok "--verbose never shows the API key"
-run apply -v
+run enable -v
 worked && same && matches "DEBUG.*-A TS_LAN_GUARD -j DROP" && matches "DEBUG.*-A TS_LAN_NAT -s $OFFICE -j MASQUERADE"
-ok "-v shows the firewall rules"
+ok "-v shows the firewall rules that are there afterwards"
 missing=""
 for command in check status dns disable enable; do
     run $command --verbose

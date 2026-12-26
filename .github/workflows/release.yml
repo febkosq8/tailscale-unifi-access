@@ -2,7 +2,8 @@
 #   Actions > Release > Run workflow
 #
 # The version comes from VERSION in tailscale-unifi-access.sh, so raise that
-# first. It stops if that version is already released.
+# first. It stops if that version is already released, or is lower than the
+# latest release.
 #
 # It only releases a commit that passed the Test workflow, which runs on every
 # push to main. If that is still running, it waits for it.
@@ -55,6 +56,9 @@ jobs:
               "repos/$GH_REPO/contents/$file?ref=$GITHUB_SHA" > "$file"
             sh -n "$file"
           done
+          # install.sh refuses a main script without this last line.
+          [ "$(tail -n 1 tailscale-unifi-access.sh)" = "# <--tailscale-unifi-access.sh - end-->" ] ||
+            { echo "::error::tailscale-unifi-access.sh has no end line"; exit 1; }
 
           version="$(sed -n 's/^VERSION="\([0-9.]*\)"$/\1/p' tailscale-unifi-access.sh)"
           [ -n "$version" ] || { echo "::error::No VERSION found"; exit 1; }
@@ -62,6 +66,29 @@ jobs:
             echo "::error::v$version already exists. Raise VERSION first."
             exit 1
           fi
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          newest="$(printf '%s\n' "v$version" "$latest" | sort -V | tail -n 1)"
+          if [ "$newest" != "v$version" ]; then
+            echo "::error::v$version is lower than the latest release, $latest. Raise VERSION first."
+            exit 1
+          fi
 
           gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --generate-notes \
             install.sh tailscale-unifi-access.sh
+
+      # The install command in the README uses these addresses. GitHub can take a
+      # moment to point them to the new release, so try for about a minute.
+      - name: Check the real download
+        run: |
+          for file in install.sh tailscale-unifi-access.sh; do
+            for try in $(seq 12); do
+              if curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/$file" -o "$file.downloaded" &&
+                cmp "$file" "$file.downloaded"; then
+                echo "$file is right (try $try)"
+                continue 2
+              fi
+              sleep 5
+            done
+            echo "::error::The release is out, but its $file cannot be downloaded or is not the right one"
+            exit 1
+          done

@@ -41,6 +41,14 @@ No. They connect to Tailscale by themselves, not through the gateway's connectio
 
 Only if you limit access, and then almost. The rules come back after a reboot, and a timer puts them back every 60 seconds. If UniFi clears them, the block can be missing for up to about a minute.
 
+## Does a new limit close open connections?
+
+No. Connections that are already open stay open until they end, or until you restart the gateway. New connections from a blocked network are stopped right away.
+
+## Does it start Tailscale again after I stop it?
+
+No. If you stop Tailscale on the gateway, it stays off. Version 0.5.0 and older did start it again, so [update](management.md#upgrading) if you have one of those.
+
 ## Does it share my local networks with Tailscale?
 
 No. To do that, or to reach networks shared by another gateway, see the [tailscale-unifi routing guide](https://github.com/SierraSoftworks/tailscale-unifi#can-i-automatically-route-traffic-from-machines-on-my-local-network-to-tailscale-endpoints).

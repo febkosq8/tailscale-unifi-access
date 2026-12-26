@@ -164,6 +164,7 @@ same() { cmp -s "$T/fw4.before" "$T/fw4.json" && cmp -s "$T/conf.before" "$CONF"
 no_rules() { ! grep -q TS_LAN "$T/fw4.json" "$T/fw6.json" 2>/dev/null; }
 no_files() { [ -z "$(find "$T/data" "$T/units" -mindepth 1)" ]; }
 
-# Send a pretend packet from each network through the firewall rules.
+# Send pretend packets from each network through the firewall rules, to Tailscale
+# and to eth8. Then look at one: packet 192.168.10.0/24 eth8 new=pass nat=no reply=pass
 traffic() { python3 "$ROOT/tests/traffic.py" "$T/fw4.json" > "$T/traffic"; }
 packet() { grep -qxF -- "$*" "$T/traffic"; }

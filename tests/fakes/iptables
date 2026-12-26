@@ -28,8 +28,15 @@ def check_target(table, rule):
         die("no chain " + target)
 
 
+# Another program always holds the lock, so only a command that waits can work.
+args = sys.argv[1:]
+if args[:2] != ["-w", "5"]:
+    print("fake %s: another app is holding the lock" % name, file=sys.stderr)
+    sys.exit(4)
+args = args[2:]
+
 if name.endswith("restore"):
-    if sys.argv[1:] != ["--noflush"]:
+    if args != ["--noflush"]:
         die("without --noflush this would remove every other rule")
     table = None
     for line in sys.stdin.read().splitlines():
@@ -47,10 +54,17 @@ if name.endswith("restore"):
         elif line != "COMMIT":
             die("bad line: " + line)
 else:
-    if sys.argv[1] != "-t":
+    if args[0] != "-t":
         die("no table given")
-    table, action, chain = sys.argv[2:5]
-    rest = sys.argv[5:]
+    table, action = args[1:3]
+    if action == "-S" and len(args) == 3:
+        for chain, rules in tables[table].items():
+            print("-P %s ACCEPT" % chain if chain in BUILT_IN else "-N " + chain)
+            for rule in rules:
+                print("-A", chain, rule)
+        sys.exit()
+    chain = args[3]
+    rest = args[4:]
     if chain not in tables[table]:
         die("no chain " + chain)
     rules = tables[table][chain]

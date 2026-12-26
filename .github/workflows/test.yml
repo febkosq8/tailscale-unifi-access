@@ -46,6 +46,14 @@ jobs:
         if: ${{ !cancelled() }}
         run: bash tests/commands.test.sh
 
+      - name: Help and cut downloads
+        if: ${{ !cancelled() }}
+        run: bash tests/download.test.sh
+
+      - name: Firewall rules of others
+        if: ${{ !cancelled() }}
+        run: bash tests/firewall.test.sh
+
       - name: DNS policy
         if: ${{ !cancelled() }}
         run: bash tests/dns.test.sh

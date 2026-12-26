@@ -4,17 +4,18 @@
 #
 # What it does:
 #   1. Checks that this is a UniFi gateway, and that you are root.
-#   2. Downloads tailscale-unifi-access.sh and checks that it is not broken.
+#   2. Downloads tailscale-unifi-access.sh and checks that it is complete.
 #   3. Runs its "install" command, which checks UniFi OS and Tailscale, then asks
 #      about the UniFi DNS policy and which networks to allow.
-# If a first install stops before the final Y, the download is removed again.
+# If a first install stops before the final y, the download is removed again.
 #
 # Usage, as root on the gateway:
 #   curl -fsSL <url>/install.sh | sh
 #
 # To answer the questions in advance, add options after "sh -s --":
-#   curl -fsSL <url>/install.sh | sh -s -- --yes --allow Core,Office
-# The options are listed at the top of tailscale-unifi-access.sh.
+#   curl -fsSL <url>/install.sh | sh -s -- --yes --allow Main,Office
+# The options are listed at the top of tailscale-unifi-access.sh. Only --help is
+# answered here, before anything is downloaded.
 #
 # Running it again updates the script and lets you change the networks.
 
@@ -33,6 +34,25 @@ die() { echo "[ERROR] $*" >&2; exit 1; }
 # Extra lines for --verbose, the same as in the main script.
 debug() { [ "$VERBOSE" = no ] || echo "[DEBUG] $*" >&2; }
 
+# Say what this does. It needs no root and changes nothing.
+show_help() {
+    cat <<'HELP'
+install.sh - set up Tailscale for the local networks of a UniFi gateway.
+
+It downloads tailscale-unifi-access.sh to /data/tailscale-unifi-access and runs
+its "install" command. Run it as root on the gateway. Running it again updates
+the script.
+
+  curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh
+
+Options go after "sh -s --" and are passed on to the main script:
+
+  curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh -s -- --yes --allow Main,Office
+
+All options: https://github.com/febkosq8/tailscale-unifi-access/blob/main/docs/install.md
+HELP
+}
+
 # Remove what is not needed. Saved networks mean that the script is in use.
 cleanup() {
     rm -f "$new"
@@ -43,10 +63,13 @@ cleanup() {
 # Everything is in one function that is called on the last line. If the download
 # of this file is cut off, that line is missing and nothing runs.
 main() {
-    # All options are for the main script, but this one is used here too.
+    # All other options are for the main script, but --verbose is used here too.
     VERBOSE=no
     for option in "$@"; do
-        case "$option" in --verbose | -v) VERBOSE=yes ;; esac
+        case "$option" in
+            --help | -h) show_help; exit 0 ;;
+            --verbose | -v) VERBOSE=yes ;;
+        esac
     done
 
     # Changing firewall rules and systemd files needs root.
@@ -63,9 +86,15 @@ main() {
     trap cleanup EXIT
     trap 'exit 1' INT TERM
     debug "Downloading $URL/tailscale-unifi-access.sh to $DIR"
-    curl -fsSL "$URL/tailscale-unifi-access.sh" -o "$new" || die "download failed, nothing changed"
-    # "sh -n" reads the script without running it, to catch a broken file.
+    echo "[INFO] Downloading the latest version."
+    curl -fsSL --connect-timeout 10 --retry 2 "$URL/tailscale-unifi-access.sh" -o "$new" ||
+        die "download failed, nothing changed"
+    # "sh -n" reads the script without running it, to catch a broken file. It
+    # accepts a file that was cut off between two functions, so check the last
+    # line too.
     sh -n "$new" || die "bad download, nothing changed"
+    [ "$(tail -n 1 "$new")" = "# <--tailscale-unifi-access.sh - end-->" ] ||
+        die "the download is not complete, nothing changed"
     chmod 755 "$new"
     mv "$new" "$DIR/tailscale-unifi-access.sh"
 

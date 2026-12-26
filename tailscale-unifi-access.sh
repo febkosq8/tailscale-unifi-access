@@ -26,32 +26,37 @@
 #   enable     turn it back on with the saved networks
 #   uninstall  remove the rules and every file this script made
 #
-# Option for every command:
+# Options for every command:
+#   --help, -h             show this help and do nothing else
 #   --verbose, -v          also show [DEBUG] lines: what it runs and finds. They
 #                          never show the API key.
 #
 # Options for "uninstall":
-#   --api-key KEY          remove the UniFi DNS policy too, without asking
+#   --api-key KEY          remove the UniFi DNS policy too, without asking for it.
+#                          The last question is still there, unless you add --yes.
 #   --yes, -y              ask nothing, and leave the DNS policy unless there is
 #                          an --api-key
 #
 # Options for "install". Each one answers a question, so it is not asked:
 #   --allow all            no limit, every local network gets access
-#   --allow Core,Office    limit access to these networks: use names, address
+#   --allow Main,Office    limit access to these networks: use names, address
 #                          ranges (192.168.20.0/24) or bridges (br20)
 #   --dns, --no-dns        add the UniFi DNS policy, or leave it out
 #   --api-key KEY          the UniFi API key for DNS. This turns --dns on, unless
 #                          --no-dns is there too. "dns" takes this option as well.
 #   --save-key             save the API key on this gateway once it works, so later
 #                          runs do not ask for it. "dns" takes this option as well.
-#   --yes, -y              ask nothing at all. This needs --allow, and leaves DNS
-#                          out unless there is an --api-key or a saved key.
+#   --yes, -y              ask nothing at all. Without --allow it keeps the networks
+#                          you chose before, so a first install needs --allow. DNS
+#                          is left out unless there is an --api-key or a saved key.
+#
+# Set NO_COLOR=1 to turn the colors off.
 
 # Stop on any error (-e) and on any variable that was never set (-u).
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.5.0"
+VERSION="0.6.0"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -75,33 +80,49 @@ API=https://127.0.0.1/proxy/network/integration/v1  # UniFi's API, on this gatew
 key=""     # the UniFi API key, from --api-key, the saved file or typed in
 domain=""  # the tailnet name, filled in by find_domain
 old_key=no # yes if the saved key turned out not to work
+VERBOSE=no # yes means show the [DEBUG] lines
+AUTO=no    # yes means the service runs this, not a person
+
+# Colors, only for a person at a terminal. All of them are empty otherwise.
+off="" bold="" dim="" red="" green="" yellow="" blue="" magenta="" cyan=""
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    esc="$(printf '\033')"
+    off="${esc}[0m" bold="${esc}[1m" dim="${esc}[2m" red="${esc}[31m" green="${esc}[32m"
+    yellow="${esc}[33m" blue="${esc}[34m" magenta="${esc}[35m" cyan="${esc}[36m"
+fi
 
 # Print a message. Tables, questions and saved values have no prefix.
-info() { echo "[INFO] $*"; }
-success() { echo "[SUCCESS] $*"; }
-error() { echo "[ERROR] $*" >&2; }
+info() { printf '%s\n' "${blue}[INFO]$off $*"; }
+success() { printf '%s\n' "${green}[SUCCESS]$off $*"; }
+warn() { printf '%s\n' "${yellow}[WARN]$off $*"; }
+error() { printf '%s\n' "${red}[ERROR]$off $*" >&2; }
 
 # Print an error and stop.
 die() { error "$*"; exit 1; }
+
+# Show each change before it happens. Never pass the API key to these. The timer
+# shows nothing, or it would fill the log every minute.
+#   will "text"   say what comes next
+#   run command   show a command, and then run it
+will() { [ "$AUTO" = yes ] || printf '%s\n' "${cyan}[RUN]$off $*"; }
+run() { will "$*"; "$@"; }
 
 # Extra lines for --verbose. They go to the error output, because some functions
 # hand their normal output to other code. Never pass the API key to these.
 #   debug "text"        print a message
 #   debug_run command   run a command that only reads, and print what it says
-#   debug_copy          pass lines on to the next command, and print them too
-debug() { [ "$VERBOSE" = no ] || echo "[DEBUG] $*" >&2; }
+debug() { [ "$VERBOSE" = no ] || printf '%s\n' "${dim}[DEBUG]$off $*" >&2; }
 debug_run() {
     [ "$VERBOSE" = yes ] || return 0
     debug "$*"
-    "$@" 2>&1 | sed 's/^/[DEBUG]   /' >&2 || true
-}
-debug_copy() {
-    if [ "$VERBOSE" = no ]; then cat; return; fi
-    while IFS= read -r line; do debug "  $line"; printf '%s\n' "$line"; done
+    "$@" 2>&1 | sed "s/^/${dim}[DEBUG]$off   /" >&2 || true
 }
 
 # Start a new part of the output.
-section() { echo; echo "=== $1 ==="; }
+section() { echo; echo "$bold=== $1 ===$off"; }
+
+# Print the help, which is the "Usage" part at the top of this file.
+show_help() { sed -n '/^# Usage/,/^$/s/^# \{0,1\}//p' "$0"; }
 
 # ---------------------------------------------------------------------------
 # Choosing and loading networks
@@ -121,7 +142,7 @@ valid_cidr() {
 #                    a new network gets access the next time the timer runs.
 #   a list of them   limit: NETS is that list, and all others are blocked.
 # Each network is checked before it is used in a firewall rule, in case the file
-# was edited by hand.
+# was edited by hand. NETS is empty if there is no limit and no network was found.
 load() {
     [ -s "$CONF" ] || die "no networks saved, run: $SCRIPT install"
     if [ "$(cat "$CONF")" = all ]; then
@@ -163,8 +184,13 @@ local_nets() {
 
 # Draw a table from tab-separated lines. The first line is the header.
 # All lines are read first, so each column can be as wide as its longest value.
+# Color goes around a cell that is already filled up, so the columns stay lined up.
 table() {
-    awk -F'\t' '
+    awk -F'\t' -v head="$bold$magenta" -v bad="$red" -v off="$off" '
+        function paint(cell, text) {
+            if (r == 1) return head text off
+            return cell ~ /^(FAIL|Failed|Stopped|Blocked)$/ ? bad text off : text
+        }
         { for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (length($i) > width[i]) width[i] = length($i) }
           if (NF > cols) cols = NF }
         END {
@@ -173,7 +199,7 @@ table() {
             print line
             for (r = 1; r <= NR; r++) {
                 row = "|"
-                for (i = 1; i <= cols; i++) row = row sprintf(" %-" width[i] "s |", cell[r, i])
+                for (i = 1; i <= cols; i++) row = row " " paint(cell[r, i], sprintf("%-" width[i] "s", cell[r, i])) " |"
                 print row
                 if (r == 1) print line
             }
@@ -185,38 +211,82 @@ table() {
 #   begin "Rules applied"   this task starts now
 #   finish [status]         it is over, "Done" if no status is given
 #   show_tasks              print the table
-# If the script stops halfway, "stopped" prints the table with that task Failed.
+# If the script stops halfway, "at_exit" prints the table and shows which task
+# did not finish.
 task=""
 tasks=""
-begin() { task="$1"; trap stopped EXIT; }
+changed=no   # yes once the first change starts
+halfway=no   # yes while the rules are being changed
+terminal=""  # the terminal settings to put back, while a key is typed in
+begin() { task="$1"; changed=yes; }
 finish() {
     tasks="$tasks$(printf '%s\t%s' "$task" "${1:-Done}")
 "
     task=""
 }
 show_tasks() {
-    trap - EXIT
     printf 'Task\tStatus\n%s' "$tasks" | table
     tasks=""
 }
-stopped() {
-    [ -z "$task" ] || finish Failed
+
+# This runs at every end of the script, good or bad. The status is saved first,
+# because a closed terminal cannot show anything any more.
+at_exit() {
+    code=$?
+    set +e
+    trap '' HUP INT TERM
+    [ -z "$terminal" ] || stty "$terminal"
+    [ "$halfway" = no ] || write_status failed
+    case "$code" in
+        129) why="The terminal was closed, so this stopped." ;;
+        130) why="You stopped this with Ctrl-C." ;;
+        143) why="A TERM signal stopped this." ;;
+        *) why="" ;;
+    esac
+    # The timer has no one to tell.
+    [ "$AUTO" = no ] || exit "$code"
+    [ -z "$why" ] || echo
+    if [ -n "$task" ]; then
+        if [ -n "$why" ]; then finish Stopped; else finish Failed; fi
+    fi
     [ -z "$tasks" ] || show_tasks
+    if [ -n "$why" ] && [ "$changed" = no ]; then
+        warn "$why Nothing was changed."
+    elif [ -n "$why" ]; then
+        warn "$why What is Done in the table stays. Run it again for the rest."
+    fi
+    exit "$code"
+}
+trap at_exit EXIT
+# Without these, a stop from outside would skip "at_exit".
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Show a question. The answer is typed right behind it.
+question() { printf '%s ' "$bold$cyan==>$off $bold$1$off"; }
+
+# Read what was typed into "answer". Stop if there is no more input.
+read_answer() {
+    read -r answer || { echo; die "no answer, nothing changed"; }
 }
 
 # Ask a yes or no question: yes_no "question". Enter means no.
-# Anything unclear stops the script, so a typing mistake never picks an answer.
+# After anything unclear it asks again, so a typing mistake never picks an answer.
 yes_no() {
-    printf '%s (y/N): ' "$1"
-    read -r answer || die "no answer, nothing changed"
-    case "$answer" in
-        [Yy] | [Yy][Ee][Ss]) return 0 ;;
-        "" | [Nn] | [Nn][Oo]) return 1 ;;
-        *) die "answer y or n, nothing changed" ;;
-    esac
+    echo
+    while :; do
+        question "$1 (y/N):"
+        read_answer
+        case "$answer" in
+            [Yy] | [Yy][Ee][Ss]) return 0 ;;
+            "" | [Nn] | [Nn][Oo]) return 1 ;;
+            *) error "Answer y for yes or n for no, not '$answer'." ;;
+        esac
+    done
 }
 
-# Turn the --allow list into NETS, for example "Core, 192.168.20.0/24".
+# Turn the --allow list into NETS, for example "Main, 192.168.20.0/24".
 # Each item must match exactly one network. Capital letters do not matter.
 pick_allowed() {
     rest="$ALLOW,"
@@ -235,9 +305,67 @@ pick_allowed() {
     done
 }
 
-# Show the local networks, ask whether to limit access and to which networks,
-# and ask for a final yes. The answers end up in LIMIT (yes or no) and NETS (the
-# allowed networks). Nothing is saved or changed in here.
+# Turn an answer such as "1,3" or "all" into LIMIT and NETS. The numbers are the
+# ones in the table. After a wrong answer it says why, and returns an error.
+pick_numbers() {
+    LIMIT=no
+    NETS=""
+    case "$1" in
+        [Aa][Ll][Ll]) return 0 ;;
+        *[!0-9,\ ]*) error "Type numbers such as 1,3, or all, not '$1'."; return 1 ;;
+    esac
+    LIMIT=yes
+    for number in $(echo "$1" | tr ',' ' '); do
+        net="$(echo "$list" | awk -v number="$number" 'NR == number + 0 { print $1 }')"
+        [ -n "$net" ] || { error "There is no network with number '$number'."; return 1; }
+        NETS="$NETS $net"
+    done
+    [ -n "$NETS" ] || { error "Type at least one number such as 1,3, or all."; return 1; }
+}
+
+# Look up the choice of an earlier install.
+#   before       that choice as an answer, such as "1,2" or "all". Empty if there
+#                is none, or if one of its networks is gone.
+#   before_text  the same, with the names of the networks
+#   gone         the saved ranges that are not on this gateway any more
+find_before() {
+    before=""
+    before_text=""
+    gone=""
+    [ -s "$CONF" ] || return 0
+    if [ "$(cat "$CONF")" = all ]; then
+        before=all
+        before_text="all networks"
+        return 0
+    fi
+    for net in $(cat "$CONF"); do
+        # The number and the name of this range in the list.
+        found="$(echo "$list" | awk -v net="$net" '
+            $1 == net { number = NR; sub(/^[^ ]+ [^ ]+ /, ""); print number, $0; exit }')"
+        if [ -z "$found" ]; then gone="${gone:+$gone, }'$net'"; continue; fi
+        before="${before:+$before,}${found%% *}"
+        before_text="${before_text:+$before_text, }'${found#* }'"
+    done
+    [ -z "$gone" ] || before=""
+}
+
+# Ask which networks may use Tailscale. A saved choice is the default, so Enter
+# never gives access to more networks than before. A first install has no default.
+ask_networks() {
+    info "'all' means guest and IoT networks too, and networks you add later."
+    [ -z "$gone" ] || warn "Allowed before, but not on this gateway any more: $gone. Choose again."
+    [ -z "$before" ] || info "Allowed now: $before_text. Press Enter to keep that."
+    echo
+    while :; do
+        question "Networks that may use Tailscale, such as 1,3, or all${before:+ [$before]}:"
+        read_answer
+        ! pick_numbers "${answer:-$before}" || return 0
+    done
+}
+
+# Show the local networks, ask which of them may use Tailscale, and ask for a
+# final yes. The answers end up in LIMIT (yes or no) and NETS (the allowed
+# networks). Nothing is saved or changed in here.
 ask() {
     debug_run ip -4 route show scope link
     list="$(local_nets)"
@@ -260,17 +388,16 @@ ask() {
         LIMIT=yes
         pick_allowed
         [ -n "$NETS" ] || die "--allow has no networks, nothing changed"
-    elif info "All of them can use Tailscale, guest and IoT networks too, unless you limit it."
-        yes_no "Limit Tailscale to specific UniFi networks?"; then
-        LIMIT=yes
-        # The list comes in through number 3, because the answers use the
-        # normal input.
-        while read -r net bridge name <&3; do
-            if yes_no "  Allow $name ($net)?"; then NETS="$NETS $net"; fi
-        done 3<<LIST
-$list
-LIST
-        [ -n "$NETS" ] || die "no network allowed, nothing changed"
+    else
+        find_before
+        if [ "$YES" = no ]; then
+            ask_networks
+        elif [ -n "$gone" ]; then
+            die "allowed before, but not on this gateway any more: $gone. Use --allow to choose again, nothing changed"
+        else
+            info "Keeping the networks you chose before: $before_text."
+            pick_numbers "$before"
+        fi
     fi
 
     # Show what will happen to every network, not only the allowed ones.
@@ -297,13 +424,8 @@ LIST
         info "Confirmed with --yes"
         return 0
     fi
-    # Only a clear yes goes on. Enter on its own, or anything else, stops here.
-    printf 'Type Y to confirm: '
-    read -r answer || die "no answer, nothing changed"
-    case "$answer" in
-        [Yy] | [Yy][Ee][Ss]) ;;
-        *) die "not confirmed, nothing changed" ;;
-    esac
+    # Only a clear yes goes on. Enter or n stops here.
+    yes_no "Set it up like this?" || die "not confirmed, nothing changed"
 }
 
 # ---------------------------------------------------------------------------
@@ -314,6 +436,7 @@ LIST
 # It is written to a temporary file and then moved into place, so nothing ever
 # reads a half-written file.
 write_status() {
+    will "Writing the file '$STATUS'."
     {
         echo "version=$VERSION"
         echo "state=$1"
@@ -337,7 +460,7 @@ show_update() {
     latest="${latest##*/tag/v}"
     case "$latest" in
         "$VERSION") info "Up to date: $VERSION is the latest release" ;;
-        "" | *[!0-9.]*) info "Could not check for a newer version" ;;
+        "" | *[!0-9.]*) warn "Could not check for a newer version" ;;
         *)
             # "sort -V" sorts by version number, so 0.10.0 comes after 0.9.0.
             newest="$(printf '%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)"
@@ -434,10 +557,12 @@ show_current() {
         echo "  State:     $(saved state)"
         echo "  Last run:  $(saved last_run)"
         echo "  Allowed:   $(saved allowed_networks)"
-        if iptables -t mangle -C FORWARD -o $IFACE -j $GUARD 2>/dev/null; then
+        if iptables -w 5 -t mangle -C FORWARD -o $IFACE -j $GUARD 2>/dev/null; then
             echo "  Block now: on"
-        else
+        elif no_chain iptables mangle $GUARD; then
             echo "  Block now: off"
+        else
+            echo "  Block now: unknown"
         fi
     else
         info "Not installed yet."
@@ -445,96 +570,137 @@ show_current() {
 }
 
 # Run "apply" and record how it went. If any step fails, the script exits early
-# and the trap records "failed". If it works, the trap is removed first.
+# and "at_exit" records "failed".
 run_apply() {
-    trap 'write_status failed; stopped' EXIT
+    halfway=yes
     apply
-    trap - EXIT
+    # In this order, a stop while the status is written still saves "failed".
     write_status active
+    halfway=no
 }
 
 # ---------------------------------------------------------------------------
 # Firewall rules
 # ---------------------------------------------------------------------------
 
+# "-w 5" in each firewall command waits up to 5 seconds when another program, such
+# as UniFi, is changing the firewall. Without it the command fails at once.
+
+# Print our chains, in the form that iptables-restore reads:
+#   ":CHAIN" creates the chain, or empties it if it is already there.
+#
+# NAT chain: "MASQUERADE" gives allowed traffic the gateway's own Tailscale
+# address on its way out.
+#
+# Guard chain, only when access is limited, read from top to bottom:
+#   1. Replies to connections that are already open: let through.
+#   2. New connections from an allowed network: let through.
+#   3. Everything else: drop.
+# "RETURN" means "no objection here, carry on with the other rules".
+#
+# The guard is in the "mangle" table because that runs before the normal
+# firewall ("filter") table, where Tailscale accepts this traffic itself.
+rules_ipv4() {
+    if [ "$LIMIT" = yes ]; then
+        echo "*mangle"
+        echo ":$GUARD - [0:0]"
+        echo "-A $GUARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
+        for net in $NETS; do echo "-A $GUARD -s $net -j RETURN"; done
+        echo "-A $GUARD -j DROP"
+        echo "COMMIT"
+    fi
+    echo "*nat"
+    echo ":$NAT - [0:0]"
+    for net in $NETS; do echo "-A $NAT -s $net -j MASQUERADE"; done
+    echo "COMMIT"
+}
+
+# The allowed list is IPv4 only, so new IPv6 connections are all blocked.
+# Without this, a blocked network could get through over IPv6.
+rules_ipv6() {
+    echo "*mangle"
+    echo ":$GUARD - [0:0]"
+    echo "-A $GUARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
+    echo "-A $GUARD -j DROP"
+    echo "COMMIT"
+}
+
+# Show the rules that come next, under a [RUN] line: rules_ipv4 | show_rules
+show_rules() { if [ "$AUTO" = yes ]; then cat >/dev/null; else sed 's/^/        /'; fi; }
+
+# A chain does nothing until a built-in chain jumps to it. Add that jump if it is
+# missing, so there are no duplicates.
+#   $1 command (iptables or ip6tables)   $2 table   $3 our chain
+#   $4 where to add it: "-A POSTROUTING" at the end, "-I FORWARD 1" as the first
+# "-o tailscale0" means only traffic going out to Tailscale is affected.
+# Exit code 1 means that the jump is missing. Any other one is a real problem.
+add_jump() {
+    chain="${4#* }"
+    result=0
+    "$1" -w 5 -t "$2" -C "${chain%% *}" -o $IFACE -j "$3" 2>/dev/null || result=$?
+    case "$result" in
+        0) ;;
+        1) run "$1" -w 5 -t "$2" $4 -o $IFACE -j "$3" ;;
+        *) die "could not read the rules with '$1'" ;;
+    esac
+}
+
 # Put all the rules in place. It is safe to run again and again.
 apply() {
     load
+    # Without this, a moment without networks would take everyone's access away.
+    [ -n "$NETS" ] || die "no local networks found, the rules stay as they are"
 
-    # Build our chains and load them with iptables-restore:
-    #   ":CHAIN" creates the chain, or empties it if it is already there.
-    #   "--noflush" leaves every other firewall rule alone.
-    #   Each table changes in one step, so a chain is never half built.
-    #
-    # NAT chain: "MASQUERADE" gives allowed traffic the gateway's own Tailscale
-    # address on its way out.
-    #
-    # Guard chain, only when access is limited, read from top to bottom:
-    #   1. Replies to connections that are already open: let through.
-    #   2. New connections from an allowed network: let through.
-    #   3. Everything else: drop.
-    # "RETURN" means "no objection here, carry on with the other rules".
-    #
-    # The guard is in the "mangle" table because that runs before the normal
-    # firewall ("filter") table, where Tailscale accepts this traffic itself.
-    debug "Loading with iptables-restore --noflush:"
-    {
-        if [ "$LIMIT" = yes ]; then
-            echo "*mangle"
-            echo ":$GUARD - [0:0]"
-            echo "-A $GUARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
-            for net in $NETS; do echo "-A $GUARD -s $net -j RETURN"; done
-            echo "-A $GUARD -j DROP"
-            echo "COMMIT"
-        fi
-        echo "*nat"
-        echo ":$NAT - [0:0]"
-        for net in $NETS; do echo "-A $NAT -s $net -j MASQUERADE"; done
-        echo "COMMIT"
-    } | debug_copy | iptables-restore --noflush
-
-    # A chain does nothing until a built-in chain jumps to it. "-C" checks for
-    # the jump, and it is added only if missing, so there are no duplicates.
-    # "-o tailscale0" means only traffic going out to Tailscale is affected.
-    iptables -t nat -C POSTROUTING -o $IFACE -j $NAT 2>/dev/null ||
-        iptables -t nat -A POSTROUTING -o $IFACE -j $NAT
+    # "--noflush" leaves every other firewall rule alone. Each table changes in
+    # one step, so a chain is never half built.
+    will "iptables-restore -w 5 --noflush, with these rules:"
+    rules_ipv4 | show_rules
+    rules_ipv4 | iptables-restore -w 5 --noflush
+    add_jump iptables nat $NAT "-A POSTROUTING"
 
     # With no limit, take away the block that an earlier choice may have left.
     if [ "$LIMIT" = no ]; then
         drop_guard
+        no_guard || die "the old block is still there, or could not be checked"
         return 0
     fi
 
     # FORWARD is traffic passing through the gateway, not from the gateway.
-    iptables -t mangle -C FORWARD -o $IFACE -j $GUARD 2>/dev/null ||
-        iptables -t mangle -I FORWARD 1 -o $IFACE -j $GUARD
-
-    # The allowed list is IPv4 only, so new IPv6 connections are all blocked.
-    # Without this, a blocked network could get through over IPv6.
+    add_jump iptables mangle $GUARD "-I FORWARD 1"
     if command -v ip6tables-restore >/dev/null 2>&1; then
-        debug "Loading with ip6tables-restore --noflush:"
-        {
-            echo "*mangle"
-            echo ":$GUARD - [0:0]"
-            echo "-A $GUARD -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN"
-            echo "-A $GUARD -j DROP"
-            echo "COMMIT"
-        } | debug_copy | ip6tables-restore --noflush
-        ip6tables -t mangle -C FORWARD -o $IFACE -j $GUARD 2>/dev/null ||
-            ip6tables -t mangle -I FORWARD 1 -o $IFACE -j $GUARD
+        will "ip6tables-restore -w 5 --noflush, with these rules:"
+        rules_ipv6 | show_rules
+        rules_ipv6 | ip6tables-restore -w 5 --noflush
+        add_jump ip6tables mangle $GUARD "-I FORWARD 1"
     fi
+}
+
+# Succeeds only if our chain, and every jump to it, is really gone. If the rules
+# cannot be read, nobody knows, so that is an error too.
+#   $1 command (iptables or ip6tables)   $2 table   $3 our chain
+no_chain() {
+    rules="$("$1" -w 5 -t "$2" -S 2>/dev/null)" || return 1
+    case "$rules" in *"$3"*) return 1 ;; esac
+}
+
+# Succeeds only if the block is gone, for IPv4 and IPv6.
+no_guard() {
+    no_chain iptables mangle $GUARD || return 1
+    ! command -v ip6tables >/dev/null 2>&1 || no_chain ip6tables mangle $GUARD
 }
 
 # Remove one of our chains.
 #   $1 command (iptables or ip6tables)   $2 table
 #   $3 built-in chain that jumps to it   $4 our chain
 # The order matters: a chain can be deleted only when nothing jumps to it and it
-# is empty. Errors are ignored because the chain may already be gone.
+# is empty. Errors are ignored here. Use no_chain to see if it worked.
 drop_chain() {
-    debug "Removing $4 from the $2 table with $1"
-    while "$1" -t "$2" -D "$3" -o $IFACE -j "$4" 2>/dev/null; do :; done
-    "$1" -t "$2" -F "$4" 2>/dev/null || true
-    "$1" -t "$2" -X "$4" 2>/dev/null || true
+    ! no_chain "$1" "$2" "$4" || return 0
+    while "$1" -w 5 -t "$2" -C "$3" -o $IFACE -j "$4" 2>/dev/null; do
+        run "$1" -w 5 -t "$2" -D "$3" -o $IFACE -j "$4" 2>/dev/null || break
+    done
+    run "$1" -w 5 -t "$2" -F "$4" 2>/dev/null || true
+    run "$1" -w 5 -t "$2" -X "$4" 2>/dev/null || true
 }
 
 # Remove the block, for IPv4 and IPv6.
@@ -556,17 +722,20 @@ remove_rules() {
 # Write the two systemd files:
 #   .service  runs "apply" once, at startup and when the timer asks. "auto" says
 #             that no person ran it, so it does not look for updates.
-#             RequiresMountsFor makes it wait until /data is ready.
+#             RequiresMountsFor makes it wait until /data is ready. "After" only
+#             sets the order at boot. "Wants" would start Tailscale again every
+#             minute after someone stopped it.
 #   .timer    starts the service 30 seconds after boot, then every 60 seconds.
+#             Without AccuracySec, systemd may be up to a minute late.
 #
 # They are real files, not links into /data, because systemd reads them at boot
 # before /data is ready.
 write_units() {
+    will "Writing the file '$UNITS/tailscale-unifi-access.service'."
     cat > "$UNITS/tailscale-unifi-access.service" <<UNIT
 [Unit]
 Description=Tailscale access for local networks
 Documentation=$REPO
-Wants=tailscaled.service
 After=tailscaled.service
 RequiresMountsFor=$DIR
 
@@ -577,6 +746,7 @@ ExecStart=$SCRIPT apply auto
 [Install]
 WantedBy=multi-user.target
 UNIT
+    will "Writing the file '$UNITS/tailscale-unifi-access.timer'."
     cat > "$UNITS/tailscale-unifi-access.timer" <<UNIT
 [Unit]
 Description=Put the Tailscale access rules back if they go missing
@@ -585,6 +755,7 @@ Documentation=$REPO
 [Timer]
 OnBootSec=30s
 OnUnitActiveSec=60s
+AccuracySec=5s
 Unit=tailscale-unifi-access.service
 
 [Install]
@@ -596,9 +767,8 @@ UNIT
 # Forwarding Tailscale names in UniFi DNS
 # ---------------------------------------------------------------------------
 
-# Say why the DNS policy was not added ($1), and how to add it by hand.
+# Say how to add the DNS policy by hand.
 dns_by_hand() {
-    error "$1"
     info "To add it by hand: UniFi Network > Settings > Policy Engine > Policy Table"
     info "  Create New Policy > DNS > Forward Domain"
     info "  Domain:     ${domain:-your tailnet name, such as example-name.ts.net}"
@@ -648,8 +818,8 @@ mask() {
 }
 
 # Read a key into "key", showing an x for each character. The terminal normally
-# gives a whole line at a time, so it is switched to one character at a time. The
-# trap switches it back if the user presses Ctrl+C.
+# gives a whole line at a time, so it is switched to one character at a time. If
+# the user presses Ctrl+C, "at_exit" switches it back.
 read_key() {
     key=""
     if [ ! -t 0 ]; then
@@ -658,7 +828,6 @@ read_key() {
         return 0
     fi
     terminal="$(stty -g)"
-    trap 'stty "$terminal"; echo; exit 1' INT TERM
     stty -echo -icanon min 1 time 0
     backspace="$(printf '\b')"
     delete="$(printf '\177')"
@@ -672,7 +841,7 @@ read_key() {
         esac
     done
     stty "$terminal"
-    trap - INT TERM
+    terminal=""
     echo
 }
 
@@ -719,16 +888,21 @@ prepare_dns() {
     info "Paste a UniFi API key here."
     info "To make one: UniFi Network > Integrations (icon at the bottom left)"
     info "  > Create New API Key. It is only used on this gateway."
-    printf 'API key (shown as x, Enter to skip): '
-    read_key
-    [ -n "$key" ] || { reason="No API key given."; return 1; }
-    test_key || return 1
+    echo
+    # Ask again after a key that does not work.
+    while :; do
+        question "API key (shown as x, Enter to skip):"
+        read_key
+        [ -n "$key" ] || { reason="No API key given."; return 1; }
+        ! test_key || break
+        error "$reason"
+    done
     success "The API key works."
 
     # An uninstall removes the saved key, so there is nothing to ask.
     [ "$command" != uninstall ] || return 0
     if [ "$SAVE_KEY" = no ] &&
-        yes_no "Save this key on the gateway, so you do not have to paste it again?"; then
+        yes_no "Save the API key on this gateway, so you do not have to paste it again?"; then
         SAVE_KEY=yes
     fi
 }
@@ -738,12 +912,13 @@ prepare_dns() {
 save_key() {
     if [ "$SAVE_KEY" = yes ]; then
         begin "API key saved"
+        will "Writing the API key to the file '$KEYFILE'."
         (umask 077; printf '%s\n' "$key" > "$KEYFILE.new")
         mv "$KEYFILE.new" "$KEYFILE"
         finish
     elif [ "$old_key" = yes ]; then
         begin "Old API key removed"
-        rm -f "$KEYFILE"
+        run rm -f "$KEYFILE"
         finish
     fi
 }
@@ -777,6 +952,7 @@ add_dns() {
     fi
 
     # Adding it can pause DNS on the gateway for a second or two.
+    will "Adding a DNS policy in UniFi: '$domain' goes to '$TS_DNS'."
     unifi_api POST "/sites/$site/dns/policies" \
         "{\"type\":\"FORWARD_DOMAIN\",\"enabled\":true,\"domain\":\"$domain\",\"ipAddress\":\"$TS_DNS\"}" >/dev/null ||
         { reason="UniFi refused the DNS policy."; finish Failed; return 1; }
@@ -799,6 +975,7 @@ remove_dns() {
     case "$id" in
         "" | *[!A-Za-z0-9-]*) reason="Could not find the DNS policy."; finish Failed; return 1 ;;
     esac
+    will "Removing the DNS policy for '$domain' in UniFi."
     unifi_api DELETE "/sites/$site/dns/policies/$id" >/dev/null ||
         { reason="UniFi refused to remove the DNS policy."; finish Failed; return 1; }
     # Look again, so Removed means that it is really gone.
@@ -813,11 +990,18 @@ ask_remove_dns() {
     dns=no
     if [ "$YES" = yes ] && [ -z "$KEY_DNS" ]; then return 0; fi
     if ! find_domain; then
-        error "$reason The DNS policy is not removed."
+        warn "$reason The DNS policy is not removed."
     elif [ "$KEY_DNS" = yes ] ||
-        yes_no "Remove the UniFi DNS policy for $domain too, using a UniFi API key?"; then
-        if prepare_dns; then dns=yes; else error "$reason The DNS policy is not removed."; fi
+        yes_no "Remove the UniFi DNS policy for '$domain' too, using a UniFi API key?"; then
+        if prepare_dns; then dns=yes; else warn "$reason The DNS policy is not removed."; fi
     fi
+}
+
+# Turning off also takes the block away, so say so if there is one.
+warn_block() {
+    if [ ! -s "$CONF" ] || [ "$(cat "$CONF")" = all ]; then return 0; fi
+    if [ -f "$STATUS" ] && [ "$(saved state)" = disabled ]; then return 0; fi
+    warn "The block goes too, so networks that are blocked now may be able to reach Tailscale."
 }
 
 # Ask at the start of the install whether to set up DNS too, and test the key
@@ -827,11 +1011,12 @@ ask_dns() {
     [ "$WANT_DNS" != no ] || return 0
     if ! find_domain; then
         dns=failed
-        error "$reason Skipping DNS."
+        warn "$reason Skipping DNS."
     else
-        info "For names like my-device.$domain to work, UniFi needs a DNS policy."
-        if [ "$WANT_DNS" = yes ] || yes_no "Add it too, using a UniFi API key?"; then
-            if prepare_dns; then dns=yes; else dns=failed; error "$reason Skipping DNS."; fi
+        info "For names like 'my-device.$domain' to work, UniFi needs a DNS policy."
+        if [ "$WANT_DNS" = yes ] ||
+            yes_no "Add the UniFi DNS policy for '$domain', using a UniFi API key?"; then
+            if prepare_dns; then dns=yes; else dns=failed; warn "$reason Skipping DNS."; fi
         fi
     fi
     echo
@@ -846,21 +1031,25 @@ ask_dns() {
 enable() {
     load
     begin "Startup files written"
-    debug "Writing tailscale-unifi-access.service and .timer to $UNITS"
     write_units
-    systemctl daemon-reload
-    systemctl --quiet enable tailscale-unifi-access.service
-    systemctl --quiet enable tailscale-unifi-access.timer
+    run systemctl daemon-reload
+    run systemctl --quiet enable tailscale-unifi-access.service
+    run systemctl --quiet enable tailscale-unifi-access.timer
     finish
     begin "Rules applied"
-    debug "systemctl restart tailscale-unifi-access.service"
-    systemctl restart tailscale-unifi-access.service
-    debug_run iptables -t nat -S $NAT
-    [ "$LIMIT" = no ] || debug_run iptables -t mangle -S $GUARD
+    # The service shows nothing itself, so show here what it will do.
+    if [ "$LIMIT" = yes ]; then
+        will "The service puts these rules in place, and blocks all new IPv6 connections:"
+    else
+        will "The service puts these rules in place, and removes an older block:"
+    fi
+    rules_ipv4 | show_rules
+    run systemctl restart tailscale-unifi-access.service
+    debug_run iptables -w 5 -t nat -S $NAT
+    [ "$LIMIT" = no ] || debug_run iptables -w 5 -t mangle -S $GUARD
     finish
     begin "Timer started"
-    debug "systemctl restart tailscale-unifi-access.timer"
-    systemctl restart tailscale-unifi-access.timer
+    run systemctl restart tailscale-unifi-access.timer
     finish
 }
 
@@ -868,17 +1057,18 @@ enable() {
 # would put the rules straight back. This removes the block too.
 disable() {
     begin "Timer stopped"
-    debug "systemctl disable --now tailscale-unifi-access.timer, then .service"
-    systemctl disable --now tailscale-unifi-access.timer 2>/dev/null || true
-    systemctl disable --now tailscale-unifi-access.service 2>/dev/null || true
+    run systemctl disable --now tailscale-unifi-access.timer 2>/dev/null || true
+    run systemctl disable --now tailscale-unifi-access.service 2>/dev/null || true
     # Look again after each task, so Done means that it really worked.
     ! systemctl is-active tailscale-unifi-access.timer >/dev/null 2>&1 || die "could not stop the timer"
     finish
     begin "Access and block removed"
+    halfway=yes
     remove_rules
-    ! iptables -t nat -C POSTROUTING -o $IFACE -j $NAT 2>/dev/null || die "could not remove the access rules"
-    ! iptables -t mangle -C FORWARD -o $IFACE -j $GUARD 2>/dev/null || die "could not remove the block"
+    no_chain iptables nat $NAT || die "the access rules are still there, or could not be checked"
+    no_guard || die "the block is still there, or could not be checked"
     write_status disabled
+    halfway=no
     finish
 }
 
@@ -900,17 +1090,23 @@ check() {
     row "Status file matches this version" "grep -qx version=$VERSION $STATUS"
     row "Tailscale is up" "ip link show $IFACE"
     row "Timer is running" "systemctl is-active tailscale-unifi-access.timer"
-    row "NAT is on" "iptables -t nat -C POSTROUTING -o $IFACE -j $NAT"
+    here="$(local_nets)"
+    row "Local networks found" '[ -n "$here" ]'
+    row "NAT is on" "iptables -w 5 -t nat -C POSTROUTING -o $IFACE -j $NAT"
+    gone=""
     if [ "$LIMIT" = yes ]; then
-        row "Block is on" "iptables -t mangle -C FORWARD -o $IFACE -j $GUARD && iptables -t mangle -C $GUARD -j DROP"
-        row "IPv6 block is on" "ip6tables -t mangle -C FORWARD -o $IFACE -j $GUARD && ip6tables -t mangle -C $GUARD -j DROP"
+        row "Block is on" "iptables -w 5 -t mangle -C FORWARD -o $IFACE -j $GUARD && iptables -w 5 -t mangle -C $GUARD -j DROP"
+        row "IPv6 block is on" "ip6tables -w 5 -t mangle -C FORWARD -o $IFACE -j $GUARD && ip6tables -w 5 -t mangle -C $GUARD -j DROP"
         for net in $NETS; do
-            row "$net is allowed" "iptables -t mangle -C $GUARD -s $net -j RETURN && iptables -t nat -C $NAT -s $net -j MASQUERADE"
+            row "$net is allowed" "iptables -w 5 -t mangle -C $GUARD -s $net -j RETURN && iptables -w 5 -t nat -C $NAT -s $net -j MASQUERADE"
+            # UniFi may have given the network another range since the install.
+            row "$net is a network here" "echo \"\$here\" | grep -q '^$net '"
+            [ "$result" = PASS ] || gone="${gone:+$gone, }'$net'"
         done
     else
-        row "No network is blocked" "! iptables -t mangle -C FORWARD -o $IFACE -j $GUARD"
+        row "No network is blocked" no_guard
         for net in $NETS; do
-            row "$net is allowed" "iptables -t nat -C $NAT -s $net -j MASQUERADE"
+            row "$net is allowed" "iptables -w 5 -t nat -C $NAT -s $net -j MASQUERADE"
         done
     fi
     # During an install that leaves DNS out, there is nothing to say about it.
@@ -926,21 +1122,30 @@ check() {
 "
     fi
     printf 'Check\tStatus\n%s' "$results" | table
+    if [ -n "$here" ] && [ -n "$gone" ]; then
+        error "Allowed, but not a network on this gateway now: $gone. To choose again, run: $SCRIPT install"
+    fi
     return $bad
 }
 
 # Read the command line: first the command, then its options.
 command="${1:-}"
 [ $# -eq 0 ] || shift
+commands="install | apply | check | dns | status | disable | enable | uninstall"
+case "$command" in
+    --help | -h) show_help; exit ;;
+    install | apply | check | dns | status | disable | enable | uninstall) ;;
+    "") die "no command given, use: $commands. For help: --help" ;;
+    *) die "unknown command '$command', use: $commands. For help: --help" ;;
+esac
 ALLOW=""     # --allow, or empty to ask
 WANT_DNS=""  # yes, no, or empty to ask
 SAVE_KEY=no  # yes means save the API key once it works
 KEY_DNS=""   # yes if --api-key was used, because that asks for DNS too
 YES=no       # yes means ask nothing
-VERBOSE=no   # yes means show the [DEBUG] lines
-AUTO=no      # yes means the service runs this, not a person
 while [ $# -gt 0 ]; do
     case "$command $1" in
+        *" --help" | *" -h") show_help; exit ;;
         "apply auto") AUTO=yes ;;
         *" --verbose" | *" -v") VERBOSE=yes ;;
         "install --yes" | "install -y" | "uninstall --yes" | "uninstall -y") YES=yes ;;
@@ -948,7 +1153,7 @@ while [ $# -gt 0 ]; do
         "install --no-dns") WANT_DNS=no ;;
         "install --save-key" | "dns --save-key") SAVE_KEY=yes ;;
         "install --allow")
-            [ -n "${2:-}" ] || die "--allow needs a value: all, or networks such as Core,Office"
+            [ -n "${2:-}" ] || die "--allow needs a value: all, or networks such as Main,Office"
             ALLOW="$2"
             shift ;;
         "install --api-key" | "dns --api-key" | "uninstall --api-key")
@@ -965,8 +1170,10 @@ done
 # A saved key means that DNS was wanted before, so there is no need to ask again.
 if [ -z "$WANT_DNS" ] && [ -s "$KEYFILE" ]; then WANT_DNS=yes; fi
 if [ "$command $YES" = "install yes" ]; then
-    # No silent default here, because it would open Tailscale to every network.
-    [ -n "$ALLOW" ] || die "--yes needs --allow all, or --allow with networks such as Core,Office"
+    # Without --allow the saved choice stays. A first install has none, and a silent
+    # default would open Tailscale to every network.
+    [ -n "$ALLOW" ] || [ -s "$CONF" ] ||
+        die "--yes needs --allow all, or --allow with networks such as Main,Office"
     [ -n "$WANT_DNS" ] || WANT_DNS=no
 fi
 
@@ -983,7 +1190,7 @@ case "$command" in
         sanity || die "this gateway is not ready, nothing changed"
         show_current
 
-        # All questions come first. Nothing changes until the final Y.
+        # All questions come first. Nothing changes until the final y.
         section "Options"
         ask_dns
         ask
@@ -991,9 +1198,10 @@ case "$command" in
         section "Apply"
         begin "Choice saved"
         # Save the confirmed choice: "all", or the allowed networks.
+        will "Writing the file '$CONF'."
         if [ "$LIMIT" = no ]; then echo all; else printf '%s\n' $NETS | sort -u; fi > "$CONF.new"
         mv "$CONF.new" "$CONF"
-        chmod 755 "$SCRIPT"
+        run chmod 755 "$SCRIPT"
         finish
         enable
         # DNS is optional, so a problem here does not fail the install.
@@ -1008,9 +1216,11 @@ case "$command" in
         check || failed=1
         echo
         case "$dns" in
-            failed) dns_by_hand "DNS was not set up. $reason"; echo ;;
+            failed) warn "DNS was not set up. $reason"; dns_by_hand; echo ;;
             no)     info "DNS was skipped. To add it later, run: $SCRIPT dns" ;;
         esac
+        [ "$LIMIT" = no ] ||
+            info "Connections that are already open stay open until they end or the gateway restarts."
         [ "$failed" -eq 0 ] || die "some checks failed, see $REPO/blob/main/docs/troubleshooting.md"
         success "Done. All checks passed."
         ;;
@@ -1041,7 +1251,9 @@ case "$command" in
         check || failed=1
         # No saved key is fine. Anything else that is not On needs a look.
         if [ "$policy" != On ]; then
-            if [ -s "$KEYFILE" ]; then error "$reason"; else info "$reason"; fi
+            if [ ! -s "$KEYFILE" ]; then info "$reason"
+            elif [ "$policy" = "Not checked" ]; then warn "$reason"
+            else error "$reason"; fi
             info "To set up DNS or save a key, run: $SCRIPT dns"
         fi
         [ "$sane" -eq 0 ] || die "this gateway is not ready, see the sanity checks above"
@@ -1050,12 +1262,12 @@ case "$command" in
         ;;
     dns)
         section "DNS"
-        { find_domain && prepare_dns; } || { dns_by_hand "$reason"; exit 1; }
+        { find_domain && prepare_dns; } || { error "$reason"; dns_by_hand; exit 1; }
         failed=0
         save_key
         add_dns || failed=1
         show_tasks
-        [ "$failed" -eq 0 ] || { dns_by_hand "$reason"; exit 1; }
+        [ "$failed" -eq 0 ] || { error "$reason"; dns_by_hand; exit 1; }
         success "Names like my-device.$domain are set up."
         ;;
     enable)
@@ -1066,6 +1278,7 @@ case "$command" in
         ;;
     disable)
         section "Disable"
+        warn_block
         disable
         show_tasks
         success "Turned off. Your choices are kept. To turn it back on, run: $SCRIPT enable"
@@ -1075,6 +1288,9 @@ case "$command" in
         section "Options"
         ask_remove_dns
         [ "$dns" = yes ] || info "The DNS policy stays, if there is one."
+        warn_block
+        [ "$YES" = yes ] || yes_no "Remove the rules and this script from this gateway?" ||
+            die "not confirmed, nothing changed"
 
         section "Uninstall"
         disable
@@ -1084,13 +1300,12 @@ case "$command" in
         problem=""
         [ "$dns" != yes ] || remove_dns || problem="$reason"
         begin "Files removed"
-        debug "Removing both startup files from $UNITS, and our files from $DIR"
-        rm -f "$UNITS/tailscale-unifi-access.timer" "$UNITS/tailscale-unifi-access.service"
-        rm -f "$CONF" "$STATUS" "$KEYFILE" "$SCRIPT"
+        run rm -f "$UNITS/tailscale-unifi-access.timer" "$UNITS/tailscale-unifi-access.service"
+        run rm -f "$CONF" "$STATUS" "$KEYFILE" "$SCRIPT"
         # Remove our folder too, unless someone put other files in it.
-        rmdir "$DIR" 2>/dev/null || true
+        run rmdir "$DIR" 2>/dev/null || true
         # Tell systemd that its two files are gone.
-        systemctl daemon-reload
+        run systemctl daemon-reload
         finish
         show_tasks
         [ -z "$problem" ] || error "$problem The DNS policy stays."
@@ -1100,5 +1315,5 @@ case "$command" in
             info "To remove a DNS policy by hand: UniFi Network > Settings > Policy Engine > Policy Table"
         fi
         ;;
-    *) die "use: install | apply | check | dns | status | disable | enable | uninstall" ;;
 esac
+# <--tailscale-unifi-access.sh - end-->

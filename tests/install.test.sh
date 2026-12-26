@@ -3,19 +3,26 @@
 # shellcheck source=tests/helpers.sh
 . "$(dirname "$0")/helpers.sh"
 
-# Answers: limit access, then y or n for each of the six networks.
-BOTH='y\ny\ny\nn\nn\nn\nn\n'    # Main and Office
-OFFICE_ONLY='y\nn\ny\nn\nn\nn\nn\n'
+# Answers to the question about the networks, as numbers from the table.
+BOTH='1,2\n'  # Main and Office
+OFFICE_ONLY='2\n'
+QUESTION="==> Networks that may use Tailscale, such as 1,3, or all"
 
 # --- A first install -------------------------------------------------------
 
-printf "n\n${BOTH}y\n" > "$T/answers"
+# Enter at the question about the networks, and then the numbers.
+printf "n\n\n${BOTH}y\n" > "$T/answers"
 installer
+worked &&
+    shows "$QUESTION: " &&
+    shows "Type at least one number" &&
+    allowed $MAIN $OFFICE
+ok "a first install has no default, so Enter asks again"
 worked && ! shows FAIL && shows "Not installed yet." && [ "$(tail -n 1 "$T/out")" = "[SUCCESS] Done. All checks passed." ]
 ok "a piped install works"
 sections "Sanity check" Options Apply Output
 ok "the sections come in order"
-section Options | grep -q '^Type Y' && section Apply | grep -q 'Rules applied  *| Done' &&
+section Options | grep -q '^==> Set it up like this' && section Apply | grep -q 'Rules applied  *| Done' &&
     section Apply | grep -q 'Timer started  *| Done' && section Apply | grep -q 'Choice saved  *| Done' &&
     section Output | grep -q 'NAT is on  *| PASS'
 ok "each part is in its own section"
@@ -28,9 +35,12 @@ has 1 Main $MAIN Allowed && has 2 Office $OFFICE Allowed && has 3 IoT 192.168.30
 ok "the choice is shown for every network"
 awk '/^[+]/ { w = length($0) } /^[|]/ && length($0) != w { bad = 1 } END { exit bad }' "$T/out"
 ok "table lines are as wide as their borders"
-[ "$(grep -n 'my-device.example-name.ts.net to work' "$T/out" | cut -d: -f1)" -lt "$(grep -n '^Add it too' "$T/out" | cut -d: -f1)" ] &&
-    shows "To add it later" && [ ! -e "$T/dns.json" ]
-ok "the tailnet name comes before the DNS question, and n skips DNS"
+shows "==> Add the UniFi DNS policy for 'example-name.ts.net'" &&
+    shows "To add it later" &&
+    [ ! -e "$T/dns.json" ]
+ok "the DNS question has the tailnet name, and n skips DNS"
+shows "[INFO] Connections that are already open stay open"
+ok "a limit says that open connections stay open"
 
 allowed $MAIN $OFFICE
 ok "the choice is saved"
@@ -39,6 +49,11 @@ ok "the choice is saved"
     grep -qx OnUnitActiveSec=60s "$T/units/tailscale-unifi-access.timer" &&
     [ ! -L "$T/units/tailscale-unifi-access.service" ] && [ ! -L "$T/units/tailscale-unifi-access.timer" ]
 ok "the startup files are real files, and link to the repo"
+! grep -q '^Wants=' "$T/units/tailscale-unifi-access.service" &&
+    grep -qx After=tailscaled.service "$T/units/tailscale-unifi-access.service"
+ok "the timer does not start Tailscale again after someone stopped it"
+grep -qx AccuracySec=5s "$T/units/tailscale-unifi-access.timer"
+ok "the timer is at most 5 seconds late"
 
 traffic
 packet $MAIN new=pass nat=yes reply=pass && packet $OFFICE new=pass nat=yes reply=pass
@@ -73,6 +88,38 @@ mv "$T/no-run" "$T/run"
 ok "it works when UniFi has no names at all"
 run apply
 
+# --- The saved choice as the default ---------------------------------------
+
+run install < <(printf 'n\n\ny\n')
+worked &&
+    shows "Allowed now: 'Main', 'Office'. Press Enter to keep that." &&
+    shows "$QUESTION [1,2]:" &&
+    same
+ok "Enter keeps the limit that is there"
+echo 192.168.99.0/24 >> "$CONF"
+run install < <(printf 'n\n\n2\ny\n')
+worked &&
+    shows "not on this gateway any more: '192.168.99.0/24'. Choose again." &&
+    shows "$QUESTION: " &&
+    shows "Type at least one number" &&
+    allowed $OFFICE
+ok "if a saved network is gone, it is named and there is no default"
+run install --yes --allow Main,Office
+
+# --- Wrong answers ---------------------------------------------------------
+
+run install < <(printf 'x\nn\n1-3\n0\n7\nall,1\n 2 , 2 \nyep\ny\n')
+worked &&
+    shows "Answer y for yes or n for no, not 'x'." &&
+    shows "Type numbers such as 1,3, or all, not '1-3'." &&
+    shows "There is no network with number '0'." &&
+    shows "There is no network with number '7'." &&
+    shows "not 'all,1'." &&
+    shows "not 'yep'." &&
+    allowed $OFFICE
+ok "every question is asked again after a wrong answer"
+run install --yes --allow Main,Office
+
 # --- Answers that must change nothing --------------------------------------
 
 no() {
@@ -84,10 +131,17 @@ no "a final n" "${OFFICE_ONLY}n\n"
 no "only Enter at the end" "${OFFICE_ONLY}\n"
 no "no final answer" "$OFFICE_ONLY"
 no "an unclear final answer" "${OFFICE_ONLY}yep\n"
-no "an unclear answer about the limit" 'yep\ny\n'
-no "an unclear answer about a network" 'y\ny\n1\n'
-no "too few answers" 'y\ny\n'
-no "no network allowed" 'y\nn\nn\nn\nn\nn\nn\ny\n'
+no "no answer about the networks" ''
+no "only a wrong answer about the networks" '9\n'
+
+python3 "$ROOT/tests/terminal.py" "$APP/tailscale-unifi-access.sh" install --no-dns -- \
+    "or all" "2\n" \
+    "like this?" "\x03" > "$T/out" 2>&1
+code=$?
+[ "$code" = 130 ] &&
+    shows "You stopped this with Ctrl-C. Nothing was changed." &&
+    same
+ok "Ctrl-C at a question says that nothing was changed"
 
 for answer in Y yes; do
     run install < <(printf "n\n${OFFICE_ONLY}$answer\n")
@@ -97,8 +151,8 @@ done
 
 # --- No limit --------------------------------------------------------------
 
-run install < <(printf 'n\n\ny\n')
-worked && ! shows FAIL && allowed all && status allowed_networks=all && [ "$(grep -c '| Allowed  *|$' "$T/out")" = 6 ]
+run install < <(printf 'n\nALL\ny\n')
+worked && ! shows FAIL && ! shows "already open" && allowed all && status allowed_networks=all && [ "$(grep -c '| Allowed  *|$' "$T/out")" = 6 ]
 ok "without a limit, all networks are allowed"
 traffic
 [ "$(grep -c 'new=pass nat=yes reply=pass' "$T/traffic")" = 6 ]
@@ -123,15 +177,15 @@ ok "going back to a limit gives the first setup again"
 
 echo '{}' > "$T/ts.json"
 run install < <(printf "${BOTH}y\n")
-worked && ! shows "Add it too" && shows "Could not read your tailnet name. Skipping DNS" && shows "To add it by hand" && same
+worked && ! shows "Add the UniFi DNS policy" && shows "[WARN] Could not read your tailnet name. Skipping DNS" && shows "To add it by hand" && same
 ok "without a tailnet name, only DNS is skipped"
 echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$T/ts.json"
-run install < <(printf "y\nbadkey\n${BOTH}y\n")
+run install < <(printf "y\nbadkey\n\n${BOTH}y\n")
 worked && shows "Skipping DNS" && shows "To add it by hand" && ! shows FAIL && [ ! -e "$T/dns.json" ] && same
-ok "with a wrong API key, only DNS is skipped"
+ok "after a wrong API key, Enter skips only DNS"
 run install < <(printf "y\n$KEY\ny\n${BOTH}n\n")
 stopped && shows "The API key works" && [ ! -e "$T/dns.json" ] && [ ! -e "$KEYFILE" ] && same
-ok "without a final Y, there is no DNS change and no saved key either"
+ok "without a final y, there is no DNS change and no saved key either"
 run install < <(printf "y\n$KEY\n\n${BOTH}y\n")
 worked && has "$DNS_TASK" Added && has "DNS policy" PASS && ! shows $KEY && [ ! -e "$KEYFILE" ]
 ok "a typed API key adds the DNS policy, and Enter does not save the key"
@@ -151,7 +205,7 @@ worked && has "API key saved" Done && key_saved $KEY && ! shows $KEY
 ok "y saves the key, for root only"
 rm "$T/dns.json"
 run install < <(printf "${BOTH}y\n")
-worked && shows "Using the saved API key, $MASKED." && ! shows "Add it too" && ! shows "Paste a" && has "$DNS_TASK" Added && ! shows $KEY && same
+worked && shows "Using the saved API key, $MASKED." && ! shows "Add the UniFi DNS policy" && ! shows "Paste a" && has "$DNS_TASK" Added && ! shows $KEY && same
 ok "the next install uses the saved key, and asks nothing about DNS"
 echo oldkey-9876 > "$KEYFILE"
 run install < <(printf "\n${BOTH}y\n")
