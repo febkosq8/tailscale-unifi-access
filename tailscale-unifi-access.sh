@@ -56,7 +56,7 @@
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.7.0"
+VERSION="0.7.1"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -435,15 +435,19 @@ read_answer() {
 }
 
 # Ask a yes or no question: yes_no "question". Enter means no.
+# With yes_no "question" yes, Enter means yes.
 # After anything unclear it asks again, so a typing mistake never picks an answer.
 yes_no() {
+    default="${2:-no}"
+    choices="y/N"
+    [ "$default" = no ] || choices="Y/n"
     gap
     while :; do
-        question "$1 (y/N):"
+        question "$1 ($choices):"
         read_answer
-        case "$answer" in
+        case "${answer:-$default}" in
             [Yy] | [Yy][Ee][Ss]) return 0 ;;
-            "" | [Nn] | [Nn][Oo]) return 1 ;;
+            [Nn] | [Nn][Oo]) return 1 ;;
             *) error "Answer y for yes or n for no, not '$answer'." ;;
         esac
     done
@@ -757,8 +761,8 @@ ask() {
         info "Confirmed with --yes."
         return 0
     fi
-    # Only a clear yes goes on. Enter or n stops here.
-    yes_no "Set it up like this?" || say_no
+    # Enter or y goes on. Only n stops here.
+    yes_no "Set it up like this?" yes || say_no
 }
 
 # ---------------------------------------------------------------------------
@@ -1581,7 +1585,7 @@ case "$command" in
         sanity || die "this gateway is not ready, nothing changed"
         show_current
 
-        # All questions come first. Nothing changes until the final y.
+        # All questions come first. Nothing changes until the final yes.
         section "Options"
         ask_dns
         ask

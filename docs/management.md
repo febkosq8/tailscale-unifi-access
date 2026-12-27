@@ -88,7 +88,7 @@ A terminal shows a table. In a pipe or a file, it is one `name=value` line for e
 
 It shows the current setup first, then asks which networks may use Tailscale. The networks you have now are ticked already, so press Enter to keep them. Or change the ticks first, as in the [installation guide](install.md#install-with-questions). If you type numbers instead, include the networks that keep their access.
 
-- **To change nothing after all:** press Enter instead of `y` at the end. The old networks stay.
+- **To change nothing after all:** type `n` at the end. The old networks stay.
 - **To skip the questions:** add the same [options](install.md#options) as for the installer, such as `install --yes --allow Main,Office`.
 - **You added a network in UniFi:** if you limited access, it is blocked until you run `install` and allow it. Without a limit, it gets access by itself within about a minute.
 - **You changed a network's address range:** if you limited access, run `install` and choose again, because the old range is the one that was saved. `check` fails until you do.
@@ -147,7 +147,7 @@ This downloads the latest [release](https://github.com/febkosq8/tailscale-unifi-
 
 - **To choose other networks too:** leave out `-s -- --yes`, and the script asks its questions.
 - **It stops with `not on this gateway any more`:** a saved address range is gone. Add `--allow` with the networks you want.
-- **If you stop before the final `y`:** the new version stays, and your networks are not changed.
+- **If you stop before you confirm:** the new version stays, and your networks are not changed.
 
 > [!IMPORTANT]
 > Up to version 0.5.0, the timer started Tailscale again within about two minutes after you stopped it. Update to 0.6.0 or later, and Tailscale stays off when you stop it.

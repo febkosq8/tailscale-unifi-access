@@ -11,15 +11,16 @@ QUESTION="==> Networks that may use Tailscale, such as 1,3, or all"
 
 # --- A first install -------------------------------------------------------
 
-# Enter at the question about the networks, and then the numbers.
-printf "n\n\n${BOTH}y\n" > "$test_folder/answers"
+# Enter at the question about the networks, then the numbers, and Enter to confirm.
+printf "n\n\n${BOTH}\n" > "$test_folder/answers"
 
 test_case "a first install has no default, so Enter asks again"
 installer
 check "it works" worked
 check "the question has no default" shows "$QUESTION: "
 check "Enter gives: Type at least one number" shows "Type at least one number"
-check "Main and Office are saved" allowed $MAIN $OFFICE
+check "the last question has yes as its default" shows "==> Set it up like this? (Y/n):"
+check "Enter there installs: Main and Office are saved" allowed $MAIN $OFFICE
 
 test_case "a piped install works"
 check "it works" worked
@@ -187,7 +188,6 @@ no() {
     check "the rules and the choice are the same" same
 }
 no "a final n" "${OFFICE_ONLY}n\n" "Nothing was changed."
-no "only Enter at the end" "${OFFICE_ONLY}\n" "Nothing was changed."
 no "no final answer" "$OFFICE_ONLY" "nothing changed"
 no "an unclear final answer" "${OFFICE_ONLY}yep\n" "nothing changed"
 no "no answer about the networks" '' "nothing changed"

@@ -15,7 +15,7 @@ curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/do
 3. Choose who gets access. Move with the arrow keys, tick with Space, and press Enter to go on.
    - **Everyone:** tick the last row, `All, also networks you add later`. Every local network can reach Tailscale, including guest and IoT networks.
    - **Specific networks:** tick their rows. The others are blocked, and so are networks you add later, even if you tick every network. `A` ticks every network in the list, and `C` clears all ticks.
-4. Check the summary, then type `y` to confirm.
+4. Check the summary, then press Enter to confirm. Type `n` to stop and change nothing.
 5. Confirm that the **Output** section ends with `Done. All checks passed.`
 6. [Test it](#test-it) from an allowed network, and from a blocked one if you limited access.
 
@@ -23,7 +23,7 @@ On a first install, no network is ticked, so Enter alone does not pick anything.
 
 If the window is too small for the table, or the terminal has no arrow keys, type the numbers of the networks instead, such as `1,3`, or `all` for everyone.
 
-After a typing mistake, the script asks the same question again. If you stop a first install before the final `y`, the downloaded script is removed again.
+After a typing mistake, the script asks the same question again. If you stop a first install before you confirm, the downloaded script is removed again.
 
 ## Install with options
 
