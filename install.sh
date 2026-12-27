@@ -28,11 +28,21 @@ URL="${TS_ACCESS_URL:-https://github.com/febkosq8/tailscale-unifi-access/release
 DIR="${TS_ACCESS_DIR:-/data/tailscale-unifi-access}"
 TTY="${TS_ACCESS_TTY:-/dev/tty}"
 
+# Colors, only for a person at a terminal, the same as in the main script.
+off="" dim="" red="" blue=""
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+    esc="$(printf '\033')"
+    off="${esc}[0m" dim="${esc}[2m" red="${esc}[31m" blue="${esc}[34m"
+fi
+
+# Print one line the way the main script does: say "$blue" INFO "text"
+say() { echo "${dim}[$(LC_ALL=C date -u '+%d-%b-%Y %H:%M:%S UTC')]$off $1[$2]$off $3"; }
+
 # Print an error and stop.
-die() { echo "[ERROR] $*" >&2; exit 1; }
+die() { say "$red" ERROR "$*" >&2; exit 1; }
 
 # Extra lines for --verbose, the same as in the main script.
-debug() { [ "$VERBOSE" = no ] || echo "[DEBUG] $*" >&2; }
+debug() { [ "$VERBOSE" = no ] || say "$dim" DEBUG "$*" >&2; }
 
 # Say what this does. It needs no root and changes nothing.
 show_help() {
@@ -85,8 +95,8 @@ main() {
     new="$DIR/tailscale-unifi-access.sh.new"
     trap cleanup EXIT
     trap 'exit 1' INT TERM
-    debug "Downloading $URL/tailscale-unifi-access.sh to $DIR"
-    echo "[INFO] Downloading the latest version."
+    debug "Downloading '$URL/tailscale-unifi-access.sh' to '$DIR'"
+    say "$blue" INFO "Downloading the latest version."
     curl -fsSL --connect-timeout 10 --retry 2 "$URL/tailscale-unifi-access.sh" -o "$new" ||
         die "download failed, nothing changed"
     # "sh -n" reads the script without running it, to catch a broken file. It
@@ -102,6 +112,7 @@ main() {
     # answers straight from the terminal instead. Without a terminal, such as in
     # another script, there are no answers, so any question stops the install.
     (: < "$TTY") 2>/dev/null || TTY=/dev/null
+    echo  # the main script starts a new part
     "$DIR/tailscale-unifi-access.sh" install "$@" < "$TTY"
 }
 

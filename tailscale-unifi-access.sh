@@ -56,7 +56,7 @@
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.6.0"
+VERSION="0.7.0"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -82,47 +82,182 @@ domain=""  # the tailnet name, filled in by find_domain
 old_key=no # yes if the saved key turned out not to work
 VERBOSE=no # yes means show the [DEBUG] lines
 AUTO=no    # yes means the service runs this, not a person
+PLAIN=no   # yes means only the bare lines, for the system log or another program
+said_no=no # yes if the person said no at the last question
+newer=""   # a newer release, if there is one
 
 # Colors, only for a person at a terminal. All of them are empty otherwise.
 off="" bold="" dim="" red="" green="" yellow="" blue="" magenta="" cyan=""
+esc="$(printf '\033')"
 if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
-    esc="$(printf '\033')"
     off="${esc}[0m" bold="${esc}[1m" dim="${esc}[2m" red="${esc}[31m" green="${esc}[32m"
     yellow="${esc}[33m" blue="${esc}[34m" magenta="${esc}[35m" cyan="${esc}[36m"
 fi
 
-# Print a message. Tables, questions and saved values have no prefix.
-info() { printf '%s\n' "${blue}[INFO]$off $*"; }
-success() { printf '%s\n' "${green}[SUCCESS]$off $*"; }
-warn() { printf '%s\n' "${yellow}[WARN]$off $*"; }
-error() { printf '%s\n' "${red}[ERROR]$off $*" >&2; }
+# ---------------------------------------------------------------------------
+# What a run looks like. The form is the same as in febkosq8/utils-scripts.
+# ---------------------------------------------------------------------------
+
+# Look at the clock, once for each line: "now" is in seconds, and "stamp" is
+# such as 25-Dec-2026 17:05:04 UTC.
+look_at_clock() {
+    stamp="$(LC_ALL=C date -u '+%s %d-%b-%Y %H:%M:%S UTC')"
+    now="${stamp%% *}"
+    stamp="${stamp#* }"
+}
+look_at_clock
+start="$now"
+
+# Print one line, with the full time in UTC: say "$blue" INFO "text"
+# The timer, and "status" in a pipe, get no time.
+say() {
+    level="$1[$2]$off"
+    shift 2
+    look_at_clock
+    [ "$PLAIN" = yes ] || level="${dim}[$stamp]$off $level"
+    printf '%s\n' "$level $*"
+    last=line
+    draw_bar
+}
+info() { say "$blue" INFO "$*"; }
+success() { say "$green" SUCCESS "$*"; }
+warn() { say "$yellow" WARN "$*"; }
+error() { say "$red" ERROR "$*" >&2; }
 
 # Print an error and stop.
 die() { error "$*"; exit 1; }
+
+# Stop because the person said no. That is not an error, but nothing was done, so
+# the exit code is still 1.
+say_no() { said_no=yes; exit 1; }
 
 # Show each change before it happens. Never pass the API key to these. The timer
 # shows nothing, or it would fill the log every minute.
 #   will "text"   say what comes next
 #   run command   show a command, and then run it
-will() { [ "$AUTO" = yes ] || printf '%s\n' "${cyan}[RUN]$off $*"; }
+will() { [ "$AUTO" = yes ] || say "$cyan" RUN "$*"; }
 run() { will "$*"; "$@"; }
 
 # Extra lines for --verbose. They go to the error output, because some functions
 # hand their normal output to other code. Never pass the API key to these.
 #   debug "text"        print a message
 #   debug_run command   run a command that only reads, and print what it says
-debug() { [ "$VERBOSE" = no ] || printf '%s\n' "${dim}[DEBUG]$off $*" >&2; }
+debug() { [ "$VERBOSE" = no ] || say "$dim" DEBUG "$*" >&2; }
 debug_run() {
     [ "$VERBOSE" = yes ] || return 0
     debug "$*"
-    "$@" 2>&1 | sed "s/^/${dim}[DEBUG]$off   /" >&2 || true
+    "$@" 2>&1 | while IFS= read -r text; do debug "  $text"; done || true
 }
 
-# Start a new part of the output.
-section() { echo; echo "$bold=== $1 ===$off"; }
+# Print an empty line, but never two in a row. "last" is what was printed last:
+# line, empty, or open for a question that still waits for its answer.
+last=empty
+gap() {
+    [ "$last" != open ] || echo
+    [ "$last" = empty ] || echo
+    last=empty
+}
 
-# Print the help, which is the "Usage" part at the top of this file.
-show_help() { sed -n '/^# Usage/,/^$/s/^# \{0,1\}//p' "$0"; }
+# Print what this script is, before anything else.
+show_start() {
+    printf '%-10s : %s\n' Script tailscale-unifi-access.sh \
+        Title "Tailscale access for UniFi networks" \
+        Desc "Lets local networks use Tailscale on a UniFi gateway" \
+        Version "$VERSION" Repo "$REPO"
+    last=line
+    gap
+}
+
+# Print the time from $1 to "now", such as 1m 12s.
+took() {
+    seconds=$((now - $1))
+    if [ $seconds -ge 60 ]; then echo "$((seconds / 60))m $((seconds % 60))s"; else echo "${seconds}s"; fi
+}
+
+# Start a new stage of the run: section "Options". Only a command with more than
+# one stage counts them.
+stage=""      # its name, with a number in front if they are counted
+stage_nr=0
+stages=1      # how many this command has
+section() {
+    end_section
+    stage_nr=$((stage_nr + 1))
+    stage="$1"
+    [ "$stages" = 1 ] || stage="Stage $stage_nr of $stages: $1"
+    look_at_clock
+    stage_start="$now"
+    gap
+    echo "$bold=== $stage ===$off   Total time: $(took "$start")"
+    last=line
+    draw_bar
+}
+
+# Say how long the last stage took.
+end_section() {
+    [ -n "$stage" ] && [ "$stages" != 1 ] || return 0
+    look_at_clock
+    gap
+    success "$stage ($(took "$stage_start")) finished. Total time: $(took "$start")."
+}
+
+# A block stands out, for what you must do yourself. It has nothing at the sides,
+# so a command in it can be copied.
+#   block_start "title"   block_command "command"   block_end
+block_start() {
+    title="=== $1 ==="
+    gap
+    echo "$bold$yellow$title$off"
+}
+block_command() { printf '\n%s\n\n' "$bold$cyan$1$off"; }
+block_end() {
+    echo "$bold$yellow$(echo "$title" | sed 's/./=/g')$off"
+    last=line
+    gap
+}
+
+# Print the help, which is the "Usage" part at the top of this file, and stop.
+show_help() {
+    sed -n '/^# Usage/,/^$/s/^# \{0,1\}//p' "$0"
+    PLAIN=yes  # so nothing comes after it
+    exit 0
+}
+
+# While a command changes things, a bar on the last line of the terminal shows the
+# stage and the time. The rest scrolls above it. It is drawn again after each line
+# and each key, so its clock stands still while a command runs. That way there is
+# no second process that could stay behind.
+bar=off      # on if this command has a bar
+bar_size=""  # the window it was drawn for, or empty if it is not there
+draw_bar() {
+    # Inside $() the normal output is not the terminal.
+    [ "$bar" = on ] && [ -t 1 ] || return 0
+    if ! window_size || [ "$height" -lt 10 ] || [ "$width" -lt 40 ]; then
+        clear_bar
+        return 0
+    fi
+    if [ "$size" != "$bar_size" ]; then
+        clear_bar
+        # Make room below the cursor, and let only the lines above the last one
+        # scroll. "Esc 7" and "Esc 8" remember and restore where the cursor is.
+        printf '\033D\0337\033[1;%sr\0338\033[A' $((height - 1))
+        bar_size="$size"
+    fi
+    text=" ${stage:-Start} ($(took "${stage_start:-$start}")) | Total $(took "$start")"
+    printf "\0337\033[%s;1H\033[1;97;44m%-$((width - 1)).$((width - 1))s\033[0m\033[K\0338" "$height" "$text"
+}
+
+# Take the bar away, and let the whole window scroll again.
+clear_bar() {
+    [ -z "$bar_size" ] || printf '\0337\033[r\0338\033[J'
+    bar_size=""
+}
+
+# Read the size of the window into "size", "height" and "width".
+window_size() {
+    size="$({ stty size < /dev/tty; } 2>/dev/null)" || return 1
+    height="${size% *}"
+    width="${size#* }"
+}
 
 # ---------------------------------------------------------------------------
 # Choosing and loading networks
@@ -152,8 +287,8 @@ load() {
         LIMIT=yes
         NETS="$(cat "$CONF")"
     fi
-    for net in $NETS; do valid_cidr "$net" || die "bad network in $CONF: $net"; done
-    debug "Read $CONF: limit=$LIMIT, networks:" $NETS
+    for net in $NETS; do valid_cidr "$net" || die "bad network in '$CONF': '$net'"; done
+    debug "Read '$CONF': limit=$LIMIT, networks:" $NETS
 }
 
 # Find the UniFi name of a bridge, for example: net_name br20 -> Personal
@@ -182,29 +317,27 @@ local_nets() {
     }
 }
 
-# Draw a table from tab-separated lines. The first line is the header.
+# Draw a table from tab-separated lines: table "$lines". The first line is the
+# header. An empty value shows as <none>.
 # All lines are read first, so each column can be as wide as its longest value.
 # Color goes around a cell that is already filled up, so the columns stay lined up.
 table() {
-    awk -F'\t' -v head="$bold$magenta" -v bad="$red" -v off="$off" '
-        function paint(cell, text) {
-            if (r == 1) return head text off
-            return cell ~ /^(FAIL|Failed|Stopped|Blocked)$/ ? bad text off : text
-        }
-        { for (i = 1; i <= NF; i++) { cell[NR, i] = $i; if (length($i) > width[i]) width[i] = length($i) }
-          if (NF > cols) cols = NF }
+    printf '%s\n' "$1" | awk -F'\t' -v head="$bold$magenta" -v bad="$red" -v off="$off" '
+        NR == 1 { cols = NF }
+        { for (i = 1; i <= cols; i++) { cell[NR, i] = $i == "" ? "<none>" : $i
+          if (length(cell[NR, i]) > width[i]) width[i] = length(cell[NR, i]) } }
         END {
-            line = "+"
-            for (i = 1; i <= cols; i++) { for (j = 0; j < width[i] + 2; j++) line = line "-"; line = line "+" }
-            print line
             for (r = 1; r <= NR; r++) {
-                row = "|"
-                for (i = 1; i <= cols; i++) row = row " " paint(cell[r, i], sprintf("%-" width[i] "s", cell[r, i])) " |"
-                print row
-                if (r == 1) print line
+                row = ""
+                for (i = 1; i <= cols; i++) {
+                    text = i < cols ? sprintf("%-" (width[i] + 2) "s", cell[r, i]) : cell[r, i]
+                    if (r > 1 && cell[r, i] ~ /^(FAIL|Failed|Stopped|Blocked)$/) text = bad text off
+                    row = row text
+                }
+                print "  " (r == 1 ? head row off : row)
             }
-            print line
         }'
+    last=line
 }
 
 # Every change is a task, and the tasks are shown in one table at the end:
@@ -217,7 +350,8 @@ task=""
 tasks=""
 changed=no   # yes once the first change starts
 halfway=no   # yes while the rules are being changed
-terminal=""  # the terminal settings to put back, while a key is typed in
+terminal=""  # the terminal settings to put back, while single keys are read
+cursor=""    # what to print to show the cursor again, while it is hidden
 begin() { task="$1"; changed=yes; }
 finish() {
     tasks="$tasks$(printf '%s\t%s' "$task" "${1:-Done}")
@@ -225,8 +359,18 @@ finish() {
     task=""
 }
 show_tasks() {
-    printf 'Task\tStatus\n%s' "$tasks" | table
+    gap
+    table "$(printf 'Task\tStatus\n%s' "$tasks")"
+    gap
     tasks=""
+}
+
+# After reading single keys, make the terminal work as it did before.
+put_terminal_back() {
+    [ -z "$terminal" ] || stty "$terminal"
+    printf '%s' "$cursor"
+    terminal=""
+    cursor=""
 }
 
 # This runs at every end of the script, good or bad. The status is saved first,
@@ -234,26 +378,38 @@ show_tasks() {
 at_exit() {
     code=$?
     set +e
-    trap '' HUP INT TERM
-    [ -z "$terminal" ] || stty "$terminal"
+    trap '' HUP INT QUIT TERM
+    put_terminal_back
+    clear_bar
+    bar=off
     [ "$halfway" = no ] || write_status failed
+    # The timer, and "status" in a pipe, have no one to tell.
+    [ "$PLAIN" = no ] || exit "$code"
+    why=""
     case "$code" in
-        129) why="The terminal was closed, so this stopped." ;;
-        130) why="You stopped this with Ctrl-C." ;;
-        143) why="A TERM signal stopped this." ;;
-        *) why="" ;;
+        129) why="A closed terminal stopped this" ;;
+        130) why="You stopped this with Ctrl-C" ;;
+        131) why="You stopped this with Ctrl-\\" ;;
+        143) why="A TERM signal stopped this" ;;
+        *) [ "$said_no" = no ] || why="You stopped this" ;;
     esac
-    # The timer has no one to tell.
-    [ "$AUTO" = no ] || exit "$code"
-    [ -z "$why" ] || echo
     if [ -n "$task" ]; then
         if [ -n "$why" ]; then finish Stopped; else finish Failed; fi
     fi
     [ -z "$tasks" ] || show_tasks
-    if [ -n "$why" ] && [ "$changed" = no ]; then
-        warn "$why Nothing was changed."
-    elif [ -n "$why" ]; then
-        warn "$why What is Done in the table stays. Run it again for the rest."
+    [ "$code" -ne 0 ] || end_section
+    [ -n "$why" ] || show_newer
+    gap
+    look_at_clock
+    after="after '$(took "$start")'${stage:+, in '$stage'}"
+    if [ "$code" -eq 0 ]; then
+        success "Finished in '$(took "$start")'."
+    elif [ -z "$why" ]; then
+        error "Failed $after, with exit code '$code'."
+    elif [ "$changed" = no ]; then
+        warn "$why $after. Nothing was changed."
+    else
+        warn "$why $after. What is Done in the table stays. Run it again for the rest."
     fi
     exit "$code"
 }
@@ -261,20 +417,27 @@ trap at_exit EXIT
 # Without these, a stop from outside would skip "at_exit".
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 131' QUIT
 trap 'exit 143' TERM
 
 # Show a question. The answer is typed right behind it.
-question() { printf '%s ' "$bold$cyan==>$off $bold$1$off"; }
+question() {
+    printf '%s ' "$bold$cyan==>$off $bold$1$off"
+    last=open
+}
 
 # Read what was typed into "answer". Stop if there is no more input.
 read_answer() {
-    read -r answer || { echo; die "no answer, nothing changed"; }
+    read -r answer || { echo; last=line; die "no answer, nothing changed"; }
+    # Only a terminal shows the Enter that was typed.
+    [ -t 0 ] || echo
+    last=line
 }
 
 # Ask a yes or no question: yes_no "question". Enter means no.
 # After anything unclear it asks again, so a typing mistake never picks an answer.
 yes_no() {
-    echo
+    gap
     while :; do
         question "$1 (y/N):"
         read_answer
@@ -298,9 +461,9 @@ pick_allowed() {
         net="$(echo "$list" | awk -v want="$want" '
             { name = $0; sub(/^[^ ]+ [^ ]+ /, "", name)
               if ($1 == want || $2 == want || tolower(name) == tolower(want)) print $1 }')"
-        [ -n "$net" ] || die "no network called \"$want\", nothing changed"
+        [ -n "$net" ] || die "no network called '$want', nothing changed"
         [ "$(echo "$net" | wc -l)" -eq 1 ] ||
-            die "more than one network is called \"$want\", use its address range, nothing changed"
+            die "more than one network is called '$want', use its address range, nothing changed"
         NETS="$NETS $net"
     done
 }
@@ -349,13 +512,171 @@ find_before() {
     [ -z "$gone" ] || before=""
 }
 
-# Ask which networks may use Tailscale. A saved choice is the default, so Enter
-# never gives access to more networks than before. A first install has no default.
+# Say how to choose again, after a saved range is gone.
+choose_again() {
+    block_start "Run this to choose the networks again"
+    block_command "$SCRIPT install"
+    echo "It will:"
+    echo "  1. Show the networks that are on this gateway now."
+    echo "  2. Ask which of them may use Tailscale."
+    block_end
+}
+
+# Say which saved ranges are gone, if any.
+warn_gone() {
+    [ -z "$gone" ] || warn "Allowed before, but not on this gateway any more: $gone. Choose again."
+}
+
+# Ask which networks may use Tailscale, with a table where arrow keys move and
+# Space ticks. It looks and works like the lists in febkosq8/utils-scripts. Enter
+# puts the choice into LIMIT and NETS. The saved choice is ticked at the start, so
+# Enter alone never gives access to more networks than before.
+# Returns an error if this terminal cannot do it. Then ask_networks takes over.
+#   ticked  the numbers of the ticked networks, such as " 1 3 ", or " all "
+#   at      the row with the pointer. The row after the networks is "all".
+tick_networks() {
+    count="$(echo "$list" | wc -l | tr -d ' ')"
+    [ -t 0 ] && [ -t 1 ] || return 1
+    case "${TERM:-dumb}" in dumb | unknown) return 1 ;; esac
+    window_fits && terminal="$(stty -g)" || return 1
+
+    info "The last row means guest and IoT networks too, and networks you add later."
+    warn_gone
+    gap
+    question "Networks that may use Tailscale"
+    echo
+    last=line
+    cursor="${esc}[?25h"
+    printf '%s' "${esc}[?25l"
+    # A read ends after a second without a key, so a stop never waits for one.
+    # Ctrl-Z is off, because it would leave the terminal like this.
+    stty -echo -icanon min 0 time 10 susp undef || { put_terminal_back; return 1; }
+
+    ticked=" $(echo "$before" | tr ',' '\n' | grep . | sort -nu | tr '\n' ' ')"
+    at=1
+    note=""
+    screen=""
+    while :; do
+        look_at_clock
+        draw_bar
+        window_fits || { put_terminal_back; return 1; }
+        draw_ticks
+        note=""
+        read_press
+        case "$press" in
+            "${esc}[A" | "${esc}OA") at=$((at > 1 ? at - 1 : count + 1)) ;;
+            "${esc}[B" | "${esc}OB") at=$((at <= count ? at + 1 : 1)) ;;
+            " ") tick_row ;;
+            # Every network that is there now. This is still a limit.
+            [Aa]) ticked=" $(echo "$list" | awk '{ printf "%s ", NR }')" ;;
+            [Cc]) ticked=" " ;;
+            "$(printf '\r')" | "
+")
+                [ "$ticked" = " " ] || break
+                note="Nothing is ticked. Tick at least one row first." ;;
+            "$(printf '\004')") die "no answer, nothing changed" ;;  # Ctrl-D
+        esac
+    done
+    put_terminal_back
+    # Without the spaces around it.
+    pick_numbers "$(echo $ticked)"
+}
+
+# See if the table fits in the window: the networks and 8 more lines. One of those
+# is for the bar. A terminal that does not know its size says 0, so nothing fits.
+window_fits() {
+    window_size && [ "$width" -ge 40 ] && [ "$height" -ge $((count + 8)) ]
+}
+
+# Read one key press into "press". Arrow and other special keys send several
+# characters, such as Esc [ A. They are read to the end, so that the last one never
+# counts as a letter.
+read_press() {
+    press=""
+    while :; do
+        # The x keeps a new line, which $() would drop.
+        char="$(dd bs=1 count=1 2>/dev/null; echo x)"
+        char="${char%x}"
+        if [ -z "$char" ]; then
+            [ -t 0 ] || die "no answer, nothing changed"
+            press=""  # a second without a key, so a lone Esc is over
+            continue
+        fi
+        press="$press$char"
+        case "$press" in
+            "$esc$esc") press="$esc" ;;
+            "$esc" | "${esc}O" | "${esc}[" | "${esc}["*[0-9\;\[]) ;;
+            *) return 0 ;;
+        esac
+    done
+}
+
+# Tick the row with the pointer, or untick it. "All" and single networks never go
+# together, so ticking one takes the other away.
+tick_row() {
+    row="$at"
+    [ "$at" -le "$count" ] || row=all
+    case "$ticked" in
+        *" $row "*) ticked="${ticked%%" $row "*} ${ticked#*" $row "}" ;;
+        " all ") ticked=" $row " ;;
+        *) if [ "$row" = all ]; then ticked=" all "; else ticked="$ticked$row "; fi ;;
+    esac
+}
+
+# Draw the table over the old one.
+draw_ticks() {
+    # In a window that got narrower, the old lines take more room.
+    # shortcut: this expects a terminal that wraps old lines again. Most do.
+    lines="$(printf '%s' "$screen" | sed "s/$esc\[[0-9;]*m//g" |
+        awk -v width="$width" '{ n += length($0) > width ? int((length($0) - 1) / width) + 1 : 1 } END { print n + 0 }')"
+    # Go up and take these lines out. What is below them stays, such as the bar.
+    [ "$lines" = 0 ] || printf '%s' "${esc}[${lines}A${esc}[${lines}M"
+    screen="$(tick_table)"
+    printf '%s\n' "$screen"
+}
+
+# Print the table with the boxes, and the keys below it. No line is wider than the
+# window. A long network name ends in "...".
+tick_table() {
+    echo "$list" | awk -v at="$at" -v ticked="$ticked" -v width="$width" -v note="$note" \
+        -v head="$bold$magenta" -v dim="$dim" -v cyan="$cyan" -v red="$red" -v off="$off" '
+        function max(a, b) { return a > b ? a : b }
+        function cells(number, name, net, bridge) {
+            if (length(name) > names) name = substr(name, 1, names - 3) "..."
+            return substr(sprintf("%-" numbers "s  %-" names "s  %-" nets "s  %s", number, name, net, bridge), 1, width - 8)
+        }
+        function row(value, text) {
+            print (++r == at ? cyan "  >" off : "   ") " [" (index(ticked, " " value " ") ? cyan "x" off : " ") "] " text
+        }
+        BEGIN { names = 4; nets = 7; bridges = 6 }
+        { net[NR] = $1; bridge[NR] = $2; sub(/^[^ ]+ [^ ]+ /, ""); name[NR] = $0
+          names = max(names, length($0)); nets = max(nets, length(net[NR])); bridges = max(bridges, length(bridge[NR])) }
+        END {
+            numbers = length(NR)
+            room = width - 8 - numbers - nets - bridges - 6
+            # In a narrow window the names need the room more than the bridges do.
+            if (room < 10 && names > room) {
+                room += bridges + 2
+                for (i = 1; i <= NR; i++) bridge[i] = ""
+                narrow = 1
+            }
+            names = max(4, names > room ? room : names)
+            print "        " head cells("#", "Name", "Network", narrow ? "" : "Bridge") off
+            for (i = 1; i <= NR; i++) row(i, cells(i, name[i], net[i], bridge[i]))
+            row("all", "All, also networks you add later")
+            print dim substr("[Up/Down] Move   [Space] Select   [Enter] Accept", 1, width) off
+            print dim substr("[A] Select all listed   [C] Clear all selection", 1, width) off
+            if (note != "") print red "[ERROR]" off " " substr(note, 1, width - 8)
+        }'
+}
+
+# Ask the same with typed numbers from the table of show_networks. A saved choice
+# is the default. A first install has no default.
 ask_networks() {
     info "'all' means guest and IoT networks too, and networks you add later."
-    [ -z "$gone" ] || warn "Allowed before, but not on this gateway any more: $gone. Choose again."
+    warn_gone
     [ -z "$before" ] || info "Allowed now: $before_text. Press Enter to keep that."
-    echo
+    gap
     while :; do
         question "Networks that may use Tailscale, such as 1,3, or all${before:+ [$before]}:"
         read_answer
@@ -363,36 +684,47 @@ ask_networks() {
     done
 }
 
-# Show the local networks, ask which of them may use Tailscale, and ask for a
-# final yes. The answers end up in LIMIT (yes or no) and NETS (the allowed
-# networks). Nothing is saved or changed in here.
-ask() {
-    debug_run ip -4 route show scope link
-    list="$(local_nets)"
-    [ -n "$list" ] || die "no local networks found"
+# Show the local networks, with the numbers for ask_networks.
+show_networks() {
+    gap
     echo "Local networks:"
-    {
+    table "$(
         printf '#\tName\tNetwork\tBridge\n'
         number=0
         echo "$list" | while read -r net bridge name; do
             number=$((number + 1))
             printf '%s\t%s\t%s\t%s\n' "$number" "$name" "$net" "$bridge"
         done
-    } | table
+    )"
+    gap
+}
+
+# Ask which local networks may use Tailscale, and ask for a final yes. The answers
+# end up in LIMIT (yes or no) and NETS (the allowed networks). Nothing is saved or
+# changed in here.
+ask() {
+    debug_run ip -4 route show scope link
+    list="$(local_nets)"
+    [ -n "$list" ] || die "no local networks found"
 
     LIMIT=no
     NETS=""
     if [ "$ALLOW" = all ]; then
-        : # no limit, as asked for with --allow
+        show_networks # no limit, as asked for with --allow
     elif [ -n "$ALLOW" ]; then
+        show_networks
         LIMIT=yes
         pick_allowed
         [ -n "$NETS" ] || die "--allow has no networks, nothing changed"
     else
         find_before
         if [ "$YES" = no ]; then
-            ask_networks
-        elif [ -n "$gone" ]; then
+            if ! tick_networks; then
+                show_networks
+                ask_networks
+            fi
+        elif show_networks && [ -n "$gone" ]; then
+            choose_again
             die "allowed before, but not on this gateway any more: $gone. Use --allow to choose again, nothing changed"
         else
             info "Keeping the networks you chose before: $before_text."
@@ -401,19 +733,20 @@ ask() {
     fi
 
     # Show what will happen to every network, not only the allowed ones.
-    echo
+    gap
     echo "Your choice:"
-    {
+    table "$(
         printf '#\tName\tNetwork\tTailnet access\n'
         number=0
         echo "$list" | while read -r net bridge name; do
             number=$((number + 1))
             access=Blocked
             [ "$LIMIT" = yes ] || access=Allowed
-            case " $NETS " in *" $net "*) access=Allowed ;; esac
+            case " $NETS " in (*" $net "*) access=Allowed ;; esac
             printf '%s\t%s\t%s\t%s\n' "$number" "$name" "$net" "$access"
         done
-    } | table
+    )"
+    gap
     if [ "$LIMIT" = yes ]; then
         info "Networks you add later are blocked until you allow them."
     else
@@ -421,11 +754,11 @@ ask() {
     fi
 
     if [ "$YES" = yes ]; then
-        info "Confirmed with --yes"
+        info "Confirmed with --yes."
         return 0
     fi
     # Only a clear yes goes on. Enter or n stops here.
-    yes_no "Set it up like this?" || die "not confirmed, nothing changed"
+    yes_no "Set it up like this?" || say_no
 }
 
 # ---------------------------------------------------------------------------
@@ -450,6 +783,22 @@ write_status() {
 # Print one value from the status file, for example: saved version
 saved() { sed -n "s/^$1=//p" "$STATUS"; }
 
+# Show the status file as a table. Two arguments make one more row: name and value.
+# The file has the time as 2026-12-25T17:05:04Z, which is shown as
+# 25-Dec-2026 17:05:04 UTC.
+show_status() {
+    last_run="$(saved last_run | awk -F'[-T:Z]' '
+        NF < 6 { print; next }
+        { split("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec", month, " ")
+          print $3 "-" month[$2 + 0] "-" $1 " " $4 ":" $5 ":" $6 " UTC" }')"
+    table "$(
+        printf 'Setting\tNow\n'
+        printf '%s\t%s\n' Version "$(saved version)" State "$(saved state)" "Last run" "$last_run" \
+            "Allowed networks" "$(saved allowed_networks | sed 's/ /, /g')" ${1:+"$1" "$2"}
+    )"
+    gap
+}
+
 # Say if GitHub has a newer release than this script. It only tells, and never
 # updates anything or fails the command.
 # GitHub sends ".../releases/latest" on to ".../releases/tag/v1.2.3", so the
@@ -459,17 +808,36 @@ show_update() {
     debug "Latest release, from $REPO/releases/latest: ${latest:-no answer}"
     latest="${latest##*/tag/v}"
     case "$latest" in
-        "$VERSION") info "Up to date: $VERSION is the latest release" ;;
-        "" | *[!0-9.]*) warn "Could not check for a newer version" ;;
+        "$VERSION") info "Up to date: '$VERSION' is the latest release." ;;
+        "" | *[!0-9.]*) warn "Could not check for a newer version." ;;
         *)
             # "sort -V" sorts by version number, so 0.10.0 comes after 0.9.0.
             newest="$(printf '%s\n' "$VERSION" "$latest" | sort -V | tail -n 1)"
             if [ "$newest" = "$VERSION" ]; then
-                info "Up to date: $VERSION is newer than the latest release, $latest"
+                info "Up to date: '$VERSION' is newer than the latest release, '$latest'."
+            elif [ "$PLAIN" = yes ]; then
+                info "Update available: '$latest', and this is '$VERSION'. See $REPO/blob/main/docs/management.md#upgrading"
             else
-                info "Update available: $latest (this is $VERSION). See $REPO/blob/main/docs/management.md#upgrading"
+                info "Update available: '$latest', and this is '$VERSION'. The end of this run says how to get it."
+                newer="$latest"
             fi ;;
     esac
+}
+
+# At the end of a run, say how to get the newer release. Without a saved choice,
+# the installer has to ask, so "--yes" would not work.
+show_newer() {
+    [ -n "$newer" ] && [ "$command" != uninstall ] || return 0
+    options=" -s -- --yes"
+    choice="Keep the networks you chose before, and ask nothing."
+    [ -s "$CONF" ] || { options=""; choice="Ask which networks may use Tailscale."; }
+    block_start "Run this on the gateway to update to version '$newer'"
+    block_command "curl -fsSL $REPO/releases/latest/download/install.sh | sh$options"
+    echo "It will:"
+    echo "  1. Download the new version, and check that it is complete."
+    echo "  2. $choice"
+    echo "  3. Turn everything on with the new version, and test each part."
+    block_end
 }
 
 # Check that this gateway can work with this script, one row per check.
@@ -541,7 +909,9 @@ sanity() {
         add "Tailnet name" "Not found" "No, DNS is skipped"
     fi
 
-    printf 'Check\tFound\tOK\n%s' "$rows" | table
+    gap
+    table "$(printf 'Check\tFound\tOK\n%s' "$rows")"
+    gap
     [ -z "$fix" ] || info "$fix"
     return $sane
 }
@@ -550,20 +920,17 @@ sanity() {
 # The status file says what the last run did. The rules are checked live as
 # well, because UniFi may have cleared them since then.
 show_current() {
-    echo
     if [ -f "$STATUS" ]; then
-        info "Already installed:"
-        echo "  Version:   $(saved version) (this script is $VERSION)"
-        echo "  State:     $(saved state)"
-        echo "  Last run:  $(saved last_run)"
-        echo "  Allowed:   $(saved allowed_networks)"
         if iptables -w 5 -t mangle -C FORWARD -o $IFACE -j $GUARD 2>/dev/null; then
-            echo "  Block now: on"
+            block=on
         elif no_chain iptables mangle $GUARD; then
-            echo "  Block now: off"
+            block=off
         else
-            echo "  Block now: unknown"
+            block=unknown
         fi
+        info "Already installed. This script is version '$VERSION'."
+        gap
+        show_status "Block now" "$block"
     else
         info "Not installed yet."
     fi
@@ -769,10 +1136,15 @@ UNIT
 
 # Say how to add the DNS policy by hand.
 dns_by_hand() {
-    info "To add it by hand: UniFi Network > Settings > Policy Engine > Policy Table"
-    info "  Create New Policy > DNS > Forward Domain"
-    info "  Domain:     ${domain:-your tailnet name, such as example-name.ts.net}"
-    info "  DNS server: $TS_DNS"
+    block_start "Add the DNS policy by hand in UniFi, if you want Tailscale names"
+    echo "  1. Open UniFi Network > Settings > Policy Engine > Policy Table."
+    echo "  2. Choose Create New Policy > DNS > Forward Domain."
+    if [ -n "$domain" ]; then echo "  3. Fill in this domain:"; else echo "  3. Fill in your tailnet name as the domain, such as:"; fi
+    block_command "${domain:-example-name.ts.net}"
+    echo "  4. Fill in this DNS server:"
+    block_command "$TS_DNS"
+    echo "  5. Select Add."
+    block_end
 }
 
 # Call the UniFi Network API on this gateway: unifi_api METHOD PATH [JSON]
@@ -856,10 +1228,10 @@ test_key() {
     # give two lines, which the pattern refuses.
     site="$(unifi_api GET "/sites?offset=0&limit=200" | jq -r '.data[].id')" || site=""
     case "$site" in
-        "" | *[!A-Za-z0-9-]*) reason="The API key $(mask "$key") did not work, or there is not exactly one UniFi site."; return 1 ;;
+        "" | *[!A-Za-z0-9-]*) reason="The API key '$(mask "$key")' did not work, or there is not exactly one UniFi site."; return 1 ;;
     esac
-    current="$(find_forward)" || { reason="The API key $(mask "$key") could not read the DNS policies."; return 1; }
-    debug "UniFi site $site forwards $domain to: ${current:-nothing yet}"
+    current="$(find_forward)" || { reason="The API key '$(mask "$key")' could not read the DNS policies."; return 1; }
+    debug "UniFi site '$site' forwards '$domain' to: ${current:-<none>}"
 }
 
 # Get a UniFi API key that works. Run find_domain first. Nothing is changed.
@@ -875,7 +1247,7 @@ prepare_dns() {
 
     if [ -s "$KEYFILE" ]; then
         key="$(cat "$KEYFILE")"
-        info "Using the saved API key, $(mask "$key")."
+        info "Using the saved API key, '$(mask "$key")'."
         if test_key; then success "The API key works."; return 0; fi
         old_key=yes
         key=""
@@ -886,13 +1258,14 @@ prepare_dns() {
 
     [ "$YES" = no ] || { reason="No API key, use --api-key."; return 1; }
     info "Paste a UniFi API key here."
-    info "To make one: UniFi Network > Integrations (icon at the bottom left)"
-    info "  > Create New API Key. It is only used on this gateway."
-    echo
+    info "To make one: UniFi Network > Integrations (icon at the bottom left) > Create New API Key."
+    info "It is only used on this gateway."
+    gap
     # Ask again after a key that does not work.
     while :; do
         question "API key (shown as x, Enter to skip):"
         read_key
+        last=line
         [ -n "$key" ] || { reason="No API key given."; return 1; }
         ! test_key || break
         error "$reason"
@@ -946,7 +1319,7 @@ add_dns() {
     begin "DNS policy for $domain"
     if [ "$current" = "$TS_DNS" ]; then finish "Already there"; return 0; fi
     if [ -n "$current" ]; then
-        reason="UniFi already forwards $domain to $current. Left as it is."
+        reason="UniFi already forwards '$domain' to '$current'. Left as it is."
         finish "Not added"
         return 1
     fi
@@ -969,7 +1342,7 @@ remove_dns() {
     case "$current" in
         "") finish "Not there"; return 0 ;;
         "$TS_DNS" | "$TS_DNS (turned off)") ;;
-        *) reason="UniFi forwards $domain to another server."; finish "Not removed"; return 1 ;;
+        *) reason="UniFi forwards '$domain' to another server."; finish "Not removed"; return 1 ;;
     esac
     id="$(find_forward id)" || id=""
     case "$id" in
@@ -1019,7 +1392,7 @@ ask_dns() {
             if prepare_dns; then dns=yes; else dns=failed; warn "$reason Skipping DNS."; fi
         fi
     fi
-    echo
+    gap
 }
 
 # ---------------------------------------------------------------------------
@@ -1085,7 +1458,7 @@ check() {
         results="$results$(printf '%s\t%s' "$1" "$result")
 "
     }
-    [ ! -f "$STATUS" ] || { cat "$STATUS"; echo; }
+    [ ! -f "$STATUS" ] || show_status
     row "Last run worked" "grep -qx state=active $STATUS"
     row "Status file matches this version" "grep -qx version=$VERSION $STATUS"
     row "Tailscale is up" "ip link show $IFACE"
@@ -1121,19 +1494,26 @@ check() {
         results="$results$(printf 'DNS policy\t%s' "$result")
 "
     fi
-    printf 'Check\tStatus\n%s' "$results" | table
+    gap
+    table "$(printf 'Check\tStatus\n%s' "$results")"
+    gap
     if [ -n "$here" ] && [ -n "$gone" ]; then
-        error "Allowed, but not a network on this gateway now: $gone. To choose again, run: $SCRIPT install"
+        error "Allowed, but not a network on this gateway now: $gone."
+        choose_again
     fi
     return $bad
 }
 
 # Read the command line: first the command, then its options.
+[ "$*" != "apply auto" ] || PLAIN=yes
+# Other programs may read what "status" prints.
+[ "${1:-}" != status ] || [ -t 1 ] || PLAIN=yes
+[ "$PLAIN" = yes ] || show_start
 command="${1:-}"
 [ $# -eq 0 ] || shift
 commands="install | apply | check | dns | status | disable | enable | uninstall"
 case "$command" in
-    --help | -h) show_help; exit ;;
+    --help | -h) show_help ;;
     install | apply | check | dns | status | disable | enable | uninstall) ;;
     "") die "no command given, use: $commands. For help: --help" ;;
     *) die "unknown command '$command', use: $commands. For help: --help" ;;
@@ -1145,7 +1525,7 @@ KEY_DNS=""   # yes if --api-key was used, because that asks for DNS too
 YES=no       # yes means ask nothing
 while [ $# -gt 0 ]; do
     case "$command $1" in
-        *" --help" | *" -h") show_help; exit ;;
+        *" --help" | *" -h") show_help ;;
         "apply auto") AUTO=yes ;;
         *" --verbose" | *" -v") VERBOSE=yes ;;
         "install --yes" | "install -y" | "uninstall --yes" | "uninstall -y") YES=yes ;;
@@ -1162,7 +1542,7 @@ while [ $# -gt 0 ]; do
             key="$2"
             KEY_DNS=yes
             shift ;;
-        *) die "unknown option for $command: $1" ;;
+        *) die "unknown option for '$command': '$1'" ;;
     esac
     shift
 done
@@ -1177,16 +1557,27 @@ if [ "$command $YES" = "install yes" ]; then
     [ -n "$WANT_DNS" ] || WANT_DNS=no
 fi
 
+# How many stages this command has, and if it has the bar at the bottom.
+case "$command" in
+    install) stages=4 ;;
+    check | uninstall) stages=2 ;;
+esac
+case "$command" in
+    check | status) ;;
+    # Without color there is no bar either.
+    *) [ "$PLAIN" = yes ] || [ -z "$off" ] || bar=on ;;
+esac
+
 # Every command run by hand looks for a newer version first. The service does
 # not, or it would ask GitHub every minute.
-debug "Version $VERSION, command: $command, folder: $DIR"
+debug "Version '$VERSION', command: $command, folder: $DIR"
 [ "$AUTO" = yes ] || show_update
 
 # Run the command.
 case "$command" in
     install)
         # systemd runs the copy in our folder, so it has to be there.
-        [ -f "$SCRIPT" ] || die "copy this script to $SCRIPT first"
+        [ -f "$SCRIPT" ] || die "copy this script to '$SCRIPT' first"
         sanity || die "this gateway is not ready, nothing changed"
         show_current
 
@@ -1214,9 +1605,8 @@ case "$command" in
         section "Output"
         failed=0
         check || failed=1
-        echo
         case "$dns" in
-            failed) warn "DNS was not set up. $reason"; dns_by_hand; echo ;;
+            failed) warn "DNS was not set up. $reason"; dns_by_hand ;;
             no)     info "DNS was skipped. To add it later, run: $SCRIPT dns" ;;
         esac
         [ "$LIMIT" = no ] ||
@@ -1237,11 +1627,17 @@ case "$command" in
         ;;
     status)
         [ -f "$STATUS" ] || die "no status yet, run: $SCRIPT install"
-        cat "$STATUS"
-        # Not in the file, because the timer writes that every minute and should
-        # not have to ask UniFi each time.
-        look_up_dns
-        echo "dns_policy=$(echo "$policy" | tr 'A-Z ' 'a-z_')"
+        # The DNS policy is not in the file, because the timer writes that every
+        # minute and should not have to ask UniFi each time.
+        if [ "$PLAIN" = no ]; then
+            section "Status"
+            look_up_dns
+            show_status "DNS policy" "$policy"
+        else
+            cat "$STATUS"
+            look_up_dns
+            echo "dns_policy=$(echo "$policy" | tr 'A-Z ' 'a-z_')"
+        fi
         ;;
     check)
         # Test the rest too if this fails, but still end with an error.
@@ -1268,7 +1664,7 @@ case "$command" in
         add_dns || failed=1
         show_tasks
         [ "$failed" -eq 0 ] || { error "$reason"; dns_by_hand; exit 1; }
-        success "Names like my-device.$domain are set up."
+        success "Names like 'my-device.$domain' are set up."
         ;;
     enable)
         section "Enable"
@@ -1289,8 +1685,7 @@ case "$command" in
         ask_remove_dns
         [ "$dns" = yes ] || info "The DNS policy stays, if there is one."
         warn_block
-        [ "$YES" = yes ] || yes_no "Remove the rules and this script from this gateway?" ||
-            die "not confirmed, nothing changed"
+        [ "$YES" = yes ] || yes_no "Remove the rules and this script from this gateway?" || say_no
 
         section "Uninstall"
         disable

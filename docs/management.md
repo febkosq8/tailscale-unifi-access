@@ -16,9 +16,11 @@ Run every command as root on the gateway.
 | [Get the latest version](#upgrading) | The installer |
 | [Remove it](#uninstall) | `uninstall` |
 
-Commands that change something end with a table of each task and its status, such as `Done` or `Failed`. If you stop one with Ctrl-C, the table shows how far it got. Each message starts with what kind it is:
+Commands that change something end with a table of each task and its status, such as `Done` or `Failed`. If you stop one with Ctrl-C, the table shows how far it got. While they work, a bar on the last line of the terminal shows the current part and the time so far. Its clock moves when something new is printed or you press a key.
 
-| Start | Meaning |
+Each message starts with the time in UTC, and then what kind it is:
+
+| Kind | Meaning |
 | --- | --- |
 | `[INFO]` | Good to know |
 | `[SUCCESS]` | It worked |
@@ -27,7 +29,9 @@ Commands that change something end with a table of each task and its status, suc
 | `[RUN]` | A change to the gateway, shown before it is made |
 | `[DEBUG]` | What the script runs and finds, only with `--verbose` or `-v` |
 
-A terminal shows these in color. To turn the colors off, set `NO_COLOR=1`:
+What you need to do yourself is in a block between two lines of `=`, with any command to copy on its own line. The last line says how long it took.
+
+A terminal shows this in color. To turn off the colors and the bar, set `NO_COLOR=1`:
 
 ```sh
 NO_COLOR=1 /data/tailscale-unifi-access/tailscale-unifi-access.sh check
@@ -39,7 +43,7 @@ To see all commands and options, use `--help` or `-h`:
 /data/tailscale-unifi-access/tailscale-unifi-access.sh --help
 ```
 
-Every command first says if a newer [release](https://github.com/febkosq8/tailscale-unifi-access/releases) is available. It never updates by itself. "Could not check for a newer version" means that GitHub could not be reached, and the command still runs.
+Every command first says if a newer [release](https://github.com/febkosq8/tailscale-unifi-access/releases) is available. If there is one, the command to get it is at the end. It never updates by itself. "Could not check for a newer version" means that GitHub could not be reached, and the command still runs.
 
 ## Check
 
@@ -64,7 +68,9 @@ It shows the sanity checks, the last run, and then a table with one row per test
 
 **Use it** for a quick look at the record of the last run. It changes nothing, and only the DNS policy is looked up live, so use `check` to see if it really works.
 
-| Line | Meaning |
+A terminal shows a table. In a pipe or a file, it is one `name=value` line for each, so other programs can read it:
+
+| Name | Meaning |
 | --- | --- |
 | `version` | The script version that ran last |
 | `state` | `active`, `failed` or `disabled` |
@@ -80,7 +86,7 @@ It shows the sanity checks, the last run, and then a table with one row per test
 
 **Use it** to change which networks have access, or to go from everyone to specific networks and back.
 
-It shows the current setup first, then asks which networks may use Tailscale. Press Enter to keep the networks you have now. Or type `all`, or the numbers of every network to allow, such as `1,3`. A new answer replaces the old one, so include the networks that keep their access.
+It shows the current setup first, then asks which networks may use Tailscale. The networks you have now are ticked already, so press Enter to keep them. Or change the ticks first, as in the [installation guide](install.md#install-with-questions). If you type numbers instead, include the networks that keep their access.
 
 - **To change nothing after all:** press Enter instead of `y` at the end. The old networks stay.
 - **To skip the questions:** add the same [options](install.md#options) as for the installer, such as `install --yes --allow Main,Office`.

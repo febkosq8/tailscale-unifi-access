@@ -12,14 +12,16 @@ curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/do
 
 1. Look at the **Sanity check** section. If a row says `No`, the install stops, says how to fix it, and changes nothing. Only the tailnet name is optional, because it is just for DNS.
 2. Type `y` if you also want [Tailscale names](dns.md), such as `my-device.example-name.ts.net`. This needs a [UniFi API key](dns.md#with-the-script), which is tested right away and only [saved](dns.md#saving-the-key) if you say yes. If the key does not work, paste another one, or press Enter to skip DNS and carry on.
-3. Choose who gets access. The table shows a number for each network.
-   - **Everyone:** type `all`. Every local network can reach Tailscale, including guest and IoT networks.
-   - **Specific networks:** type their numbers, such as `1,3`. The others are blocked.
+3. Choose who gets access. Move with the arrow keys, tick with Space, and press Enter to go on.
+   - **Everyone:** tick the last row, `All, also networks you add later`. Every local network can reach Tailscale, including guest and IoT networks.
+   - **Specific networks:** tick their rows. The others are blocked, and so are networks you add later, even if you tick every network. `A` ticks every network in the list, and `C` clears all ticks.
 4. Check the summary, then type `y` to confirm.
 5. Confirm that the **Output** section ends with `Done. All checks passed.`
 6. [Test it](#test-it) from an allowed network, and from a blocked one if you limited access.
 
-On a first install, the question about the networks has no default, so Enter alone does not pick anything. On a [later run](management.md#install), Enter keeps the networks you have.
+On a first install, no network is ticked, so Enter alone does not pick anything. On a [later run](management.md#install), Enter keeps the networks you have.
+
+If the window is too small for the table, or the terminal has no arrow keys, type the numbers of the networks instead, such as `1,3`, or `all` for everyone.
 
 After a typing mistake, the script asks the same question again. If you stop a first install before the final `y`, the downloaded script is removed again.
 

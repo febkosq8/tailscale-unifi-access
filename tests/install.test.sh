@@ -18,23 +18,29 @@ worked &&
     shows "Type at least one number" &&
     allowed $MAIN $OFFICE
 ok "a first install has no default, so Enter asks again"
-worked && ! shows FAIL && shows "Not installed yet." && [ "$(tail -n 1 "$T/out")" = "[SUCCESS] Done. All checks passed." ]
+worked && ! shows FAIL && shows "Not installed yet." && ends_well "Done. All checks passed."
 ok "a piped install works"
 sections "Sanity check" Options Apply Output
 ok "the sections come in order"
-section Options | grep -q '^==> Set it up like this' && section Apply | grep -q 'Rules applied  *| Done' &&
-    section Apply | grep -q 'Timer started  *| Done' && section Apply | grep -q 'Choice saved  *| Done' &&
-    section Output | grep -q 'NAT is on  *| PASS'
+section Options | grep -q '^==> Set it up like this' && section Apply | grep -q 'Rules applied  *Done' &&
+    section Apply | grep -q 'Timer started  *Done' && section Apply | grep -q 'Choice saved  *Done' &&
+    section Output | grep -q 'NAT is on  *PASS'
 ok "each part is in its own section"
+TIME='\[[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9:]{8} UTC\]'
+matches "^$TIME \[INFO\] Not installed yet\.$" && ! matches '^\[(INFO|WARN|ERROR|SUCCESS|RUN)\]'
+ok "each line has the full time in UTC and one tag"
+matches '^=== Stage 3 of 4: Apply ===   Total time: [0-9ms ]+$' &&
+    matches "\[SUCCESS\] Stage 3 of 4: Apply \([0-9ms ]+\) finished\. Total time: [0-9ms ]+\.$"
+ok "each section says which one of how many it is, and how long it took"
+one_gap
+ok "there are never two empty lines in a row"
 has 1 Main $MAIN br0 && has 2 Office $OFFICE br20 && has 4 "My Lab_2" 192.168.40.0/24 br40
 ok "networks are listed by name, also with a space or _"
 has 6 "Network #6" 192.168.60.0/24 br60 && ! shows 203.0.113
 ok "a network without a name gets a number, and the internet side is left out"
 has 1 Main $MAIN Allowed && has 2 Office $OFFICE Allowed && has 3 IoT 192.168.30.0/24 Blocked &&
-    [ "$(grep -c '| Blocked  *|$' "$T/out")" = 4 ]
+    [ "$(rows | grep -c '|Blocked$')" = 4 ]
 ok "the choice is shown for every network"
-awk '/^[+]/ { w = length($0) } /^[|]/ && length($0) != w { bad = 1 } END { exit bad }' "$T/out"
-ok "table lines are as wide as their borders"
 shows "==> Add the UniFi DNS policy for 'example-name.ts.net'" &&
     shows "To add it later" &&
     [ ! -e "$T/dns.json" ]
@@ -71,20 +77,21 @@ cp "$CONF" "$T/conf.before"
 installer
 worked && same
 ok "a second install with the same answers changes nothing"
-shows "Already installed:" && shows "Version:   $VERSION (this script is $VERSION)" && shows "State:     active" &&
-    shows "Allowed:   $MAIN $OFFICE" && shows "Block now: on"
+shows "Already installed. This script is version '$VERSION'." && has Version "$VERSION" && has State active &&
+    has "Allowed networks" "$MAIN, $OFFICE" && has "Block now" on &&
+    matches '^  Last run  +[0-9]{2}-[A-Z][a-z]{2}-[0-9]{4} [0-9:]{8} UTC$'
 ok "it first says what is there"
 sed -i.bak 's/^version=.*/version=0.0.1/' "$STATUS"
 rm "$STATUS.bak"
 mv "$T/fw4.json" "$T/keep"
 run install
 mv "$T/keep" "$T/fw4.json"
-shows "0.0.1 (this script is $VERSION)" && shows "Block now: off"
+has Version 0.0.1 && has "Block now" off
 ok "an old version and missing rules are shown"
 mv "$T/run" "$T/no-run"
 run install < <(printf 'n\n')
 mv "$T/no-run" "$T/run"
-[ "$(grep -c '| Network #[1-6] ' "$T/out")" = 6 ]
+[ "$(rows | grep -c '|Network #[1-6]|')" = 6 ]
 ok "it works when UniFi has no names at all"
 run apply
 
@@ -124,24 +131,87 @@ run install --yes --allow Main,Office
 
 no() {
     run install < <(printf "n\n$2")
-    stopped && shows "nothing changed" && same
+    stopped && shows "$3" && same
     ok "nothing changes with $1"
 }
-no "a final n" "${OFFICE_ONLY}n\n"
-no "only Enter at the end" "${OFFICE_ONLY}\n"
-no "no final answer" "$OFFICE_ONLY"
-no "an unclear final answer" "${OFFICE_ONLY}yep\n"
-no "no answer about the networks" ''
-no "only a wrong answer about the networks" '9\n'
+no "a final n" "${OFFICE_ONLY}n\n" "Nothing was changed."
+no "only Enter at the end" "${OFFICE_ONLY}\n" "Nothing was changed."
+no "no final answer" "$OFFICE_ONLY" "nothing changed"
+no "an unclear final answer" "${OFFICE_ONLY}yep\n" "nothing changed"
+no "no answer about the networks" '' "nothing changed"
+no "only a wrong answer about the networks" '9\n' "nothing changed"
 
 python3 "$ROOT/tests/terminal.py" "$APP/tailscale-unifi-access.sh" install --no-dns -- \
     "or all" "2\n" \
     "like this?" "\x03" > "$T/out" 2>&1
 code=$?
 [ "$code" = 130 ] &&
-    shows "You stopped this with Ctrl-C. Nothing was changed." &&
+    unchanged "You stopped this with Ctrl-C" &&
     same
 ok "Ctrl-C at a question says that nothing was changed"
+
+# --- The table with boxes to tick ------------------------------------------
+
+# Type keys in the table, in a pretend terminal: tick "keys" [window] [final answer]
+DOWN='\x1b[B'
+UP='\x1b[A'
+tick() {
+    WINDOW="${2:-24x80}" NO_COLOR=1 python3 "$ROOT/tests/terminal.py" \
+        "$APP/tailscale-unifi-access.sh" install --no-dns -- \
+        "Clear all selection" "hidden:$1" \
+        "like this?" "${3:-y\n}" > "$T/out" 2>&1
+    code=$?
+}
+
+run install --yes --allow Main,Office
+tick '\n'
+worked && same && shows "[x] 1  Main " && shows "[x] 2  Office " && shows "[ ] 3  IoT "
+ok "in the table, the saved networks are ticked and Enter keeps them"
+! shows "Local networks:" && shows "$(printf '\033[?25h')"
+ok "the table replaces the older one, and the cursor is visible again"
+tick "$DOWN $DOWN \n"
+worked && allowed $MAIN 192.168.30.0/24
+ok "in the table, arrow keys move, and Space ticks and unticks"
+tick "c$UP \n"
+worked && allowed all
+ok "in the table, the last row means no limit"
+tick '\n'
+worked && allowed all && shows "[x] All, also networks you add later"
+ok "in the table, Enter keeps the saved choice without a limit"
+tick ' \n'
+worked && allowed $MAIN
+ok "in the table, ticking one network takes the row for all away"
+tick "$UP \n"
+tick 'a\n'
+worked && [ "$(grep -c '^192' "$CONF")" = 6 ]
+ok "in the table, A ticks the networks that are there now, which is still a limit"
+run install --yes --allow Main,Office
+tick 'c\n \n'
+worked && shows "Nothing is ticked. Tick at least one row first." && allowed $MAIN
+ok "in the table, Enter with nothing ticked says so and stays"
+# Ctrl-Up, Ctrl-Right, Alt-A, Delete, F1 on a Linux console, and plain letters.
+run install --yes --allow Main,Office
+tick '\x1b[1;5A\x1b[1;5C\x1ba\x1b[3~\x1b[[A3zx\n'
+worked && same
+ok "in the table, a key that means nothing changes nothing"
+echo 192.168.99.0/24 >> "$CONF"
+tick "\n$DOWN \n"
+worked && allowed $OFFICE && shows "any more: '192.168.99.0/24'. Choose again." && shows "Nothing is ticked."
+ok "in the table, nothing is ticked if a saved network is gone"
+run install --yes --allow Main,Office
+
+WINDOW=24x80 python3 "$ROOT/tests/terminal.py" "$APP/tailscale-unifi-access.sh" install --no-dns -- \
+    "Clear all selection" "hidden:a\x03" > "$T/out" 2>&1
+code=$?
+[ "$code" = 130 ] && same && shows "$(printf '\033[?25h')" &&
+    unchanged "You stopped this with Ctrl-C"
+ok "Ctrl-C in the table puts the terminal back and changes nothing"
+
+WINDOW=12x80 python3 "$ROOT/tests/terminal.py" "$APP/tailscale-unifi-access.sh" install --no-dns -- \
+    "or all" "2\n" "like this?" "y\n" > "$T/out" 2>&1
+code=$?
+worked && allowed $OFFICE && shows "Local networks:" && ! shows "Clear all selection"
+ok "in a window that is too low for the table, numbers are typed"
 
 for answer in Y yes; do
     run install < <(printf "n\n${OFFICE_ONLY}$answer\n")
@@ -152,7 +222,7 @@ done
 # --- No limit --------------------------------------------------------------
 
 run install < <(printf 'n\nALL\ny\n')
-worked && ! shows FAIL && ! shows "already open" && allowed all && status allowed_networks=all && [ "$(grep -c '| Allowed  *|$' "$T/out")" = 6 ]
+worked && ! shows FAIL && ! shows "already open" && allowed all && status allowed_networks=all && [ "$(rows | grep -c '|Allowed$')" = 6 ]
 ok "without a limit, all networks are allowed"
 traffic
 [ "$(grep -c 'new=pass nat=yes reply=pass' "$T/traffic")" = 6 ]
@@ -177,11 +247,11 @@ ok "going back to a limit gives the first setup again"
 
 echo '{}' > "$T/ts.json"
 run install < <(printf "${BOTH}y\n")
-worked && ! shows "Add the UniFi DNS policy" && shows "[WARN] Could not read your tailnet name. Skipping DNS" && shows "To add it by hand" && same
+worked && ! shows "Add the UniFi DNS policy" && shows "[WARN] Could not read your tailnet name. Skipping DNS" && shows "Add the DNS policy by hand" && same
 ok "without a tailnet name, only DNS is skipped"
 echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$T/ts.json"
 run install < <(printf "y\nbadkey\n\n${BOTH}y\n")
-worked && shows "Skipping DNS" && shows "To add it by hand" && ! shows FAIL && [ ! -e "$T/dns.json" ] && same
+worked && shows "Skipping DNS" && shows "Add the DNS policy by hand" && ! shows FAIL && [ ! -e "$T/dns.json" ] && same
 ok "after a wrong API key, Enter skips only DNS"
 run install < <(printf "y\n$KEY\ny\n${BOTH}n\n")
 stopped && shows "The API key works" && [ ! -e "$T/dns.json" ] && [ ! -e "$KEYFILE" ] && same
@@ -205,11 +275,11 @@ worked && has "API key saved" Done && key_saved $KEY && ! shows $KEY
 ok "y saves the key, for root only"
 rm "$T/dns.json"
 run install < <(printf "${BOTH}y\n")
-worked && shows "Using the saved API key, $MASKED." && ! shows "Add the UniFi DNS policy" && ! shows "Paste a" && has "$DNS_TASK" Added && ! shows $KEY && same
+worked && shows "Using the saved API key, '$MASKED'." && ! shows "Add the UniFi DNS policy" && ! shows "Paste a" && has "$DNS_TASK" Added && ! shows $KEY && same
 ok "the next install uses the saved key, and asks nothing about DNS"
 echo oldkey-9876 > "$KEYFILE"
 run install < <(printf "\n${BOTH}y\n")
-worked && shows "[ERROR] The API key olxxxxxxxx76 did not work" && shows "Skipping DNS" && ! shows oldkey && grep -qx oldkey-9876 "$KEYFILE"
+worked && shows "[ERROR] The API key 'olxxxxxxxx76' did not work" && shows "Skipping DNS" && ! shows oldkey && grep -qx oldkey-9876 "$KEYFILE"
 ok "a saved key that stopped working is reported, and Enter skips DNS"
 run install < <(printf "$KEY\ny\n${BOTH}y\n")
 worked && has "API key saved" Done && key_saved $KEY

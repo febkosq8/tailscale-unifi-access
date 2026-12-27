@@ -13,18 +13,18 @@ count() { [ "$(jq length "$T/dns.json")" = "$1" ]; }
 type_key() { run dns < <(printf '%s\n' "$1" "${2:-n}"); }  # key, and whether to save it
 
 type_key ""
-stopped && matches 'example-name.ts.net$' && shows "To add it by hand" && [ ! -e "$T/argv" ]
+stopped && matches '^example-name.ts.net$' && shows "Add the DNS policy by hand" && [ ! -e "$T/argv" ]
 ok "Enter skips it, and shows how to do it by hand"
 type_key badkey
 stopped &&
-    shows "key xxxxxxxx did not work" &&
+    shows "key 'xxxxxxxx' did not work" &&
     [ "$(grep -c '==> API key' "$T/out")" -gt 1 ]
 ok "a wrong key is reported, and asked again"
 type_key 'a"b'
 stopped && shows "does not look like"
 ok "a key with odd characters is refused"
 run dns --api-key badkey
-stopped && shows "key xxxxxxxx did not work"
+stopped && shows "key 'xxxxxxxx' did not work"
 ok "a wrong --api-key is reported"
 touch "$T/twosites"
 type_key $KEY
@@ -66,11 +66,11 @@ ok "a real terminal shows an x for each character of the key"
 rm "$KEYFILE"
 python3 "$ROOT/tests/terminal.py" "$SCRIPT" dns -- "to skip):" "hidden:abc\x03" > "$T/out" 2>&1
 code=$?
-[ "$code" = 130 ] && shows "You stopped this with Ctrl-C. Nothing was changed."
+[ "$code" = 130 ] && unchanged "You stopped this with Ctrl-C"
 ok "Ctrl-C at the key question makes typing visible again"
 echo $KEY > "$KEYFILE"
 run dns
-worked && shows "Using the saved API key, $MASKED." && ! shows "Paste a" && ! shows $KEY
+worked && shows "Using the saved API key, '$MASKED'." && ! shows "Paste a" && ! shows $KEY
 ok "the saved key is used the next time"
 rm "$KEYFILE"
 type_key $KEY yep
@@ -87,7 +87,7 @@ rm "$KEYFILE"
 forward() { echo "[{\"type\":\"FORWARD_DOMAIN\",\"enabled\":$2,\"domain\":\"example-name.ts.net\",\"ipAddress\":\"$1\"}]" > "$T/dns.json"; }
 forward 9.9.9.9 true
 type_key $KEY
-stopped && shows "to 9.9.9.9. Left as it is" && count 1
+stopped && shows "to '9.9.9.9'. Left as it is" && count 1
 ok "a policy for another DNS server is left alone"
 forward 100.100.100.100 false
 type_key $KEY

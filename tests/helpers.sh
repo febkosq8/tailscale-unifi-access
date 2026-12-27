@@ -137,16 +137,27 @@ matches() { grep -qE -- "$1" "$T/out"; }
 
 # The output has a table row with exactly these cells: has "Timer started" Done
 has() {
-    row="|"
-    for cell in "$@"; do row="$row $cell |"; done
-    tr -s ' ' < "$T/out" | grep -qxF -- "$row"
+    row=""
+    for cell in "$@"; do row="$row|$cell"; done
+    rows | grep -qxF -- "$row"
 }
+# Print the table rows of the output, with a | before each cell.
+rows() { sed -n 's/^  \([^ ]\)/|\1/p' "$T/out" | sed 's/   */|/g'; }
 
 # The titles of the output are exactly these: sections "Sanity check" Output
-sections() { [ "$(sed -n 's/^=== \(.*\) ===$/\1/p' "$T/out")" = "$(printf '%s\n' "$@")" ]; }
+sections() { [ "$(sed -n 's/^=== \(Stage [0-9] of [0-9]: \)*\(.*\) ===   Total time: .*/\2/p' "$T/out")" = "$(printf '%s\n' "$@")" ]; }
 
-# Print one section of the output.
-section() { awk -v title="=== $1 ===" '/^===/ { on = ($0 == title) } on' "$T/out"; }
+# Print one section of the output, up to the line that says how long it took.
+section() { awk -v title="$1 ===   Total" '/^===.*===   Total/ { on = index($0, title) } on' "$T/out"; }
+
+# The run has this result, and its last line is the run time.
+ends_well() { shows "[SUCCESS] $1" && tail -n 1 "$T/out" | grep -qE "\[SUCCESS\] Finished in '[0-9ms ]+'\.$"; }
+
+# The output never has two empty lines in a row.
+one_gap() { awk 'NR > 1 && !NF && empty { bad = 1 } { empty = !NF } END { exit bad }' "$T/out"; }
+
+# The run was stopped or refused before anything changed: unchanged "You stopped this"
+unchanged() { matches "$1 after '[0-9ms ]*', in '.*'\. Nothing was changed\."; }
 
 # The saved choice is exactly this: allowed 192.168.10.0/24 192.168.20.0/24
 allowed() { [ "$(cat "$CONF")" = "$(printf '%s\n' "$@")" ]; }

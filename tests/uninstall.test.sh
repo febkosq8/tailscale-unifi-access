@@ -37,7 +37,7 @@ ok "--api-key without --yes still asks the last question"
 
 run uninstall < <(printf 'n\n\n')
 stopped &&
-    shows "not confirmed, nothing changed" &&
+    unchanged "You stopped this" &&
     policies keep ours &&
     same
 ok "Enter at the last question removes nothing"
@@ -109,7 +109,7 @@ start 100.100.100.100 true
 run uninstall --yes --api-key badkey
 removed &&
     policies keep ours &&
-    shows "[WARN] The API key xxxxxxxx did not work"
+    shows "[WARN] The API key 'xxxxxxxx' did not work"
 ok "with a wrong key, the rest is still removed"
 
 install_limited
