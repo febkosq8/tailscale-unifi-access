@@ -1,70 +1,88 @@
-# Checks both scripts on every push to main. The Release workflow looks at the
-# result, and only releases a commit that passed.
+# Checks both scripts on every push to main and on every pull request. The Release
+# workflow looks at the result, and only releases a commit that passed.
 #
 # The tests run the real scripts on a pretend gateway, so they do not need UniFi.
 # To run them on your own computer: bash tests/run.sh
+#
+# Checks and the areas run side by side, each with a summary of its own. Summary comes
+# last and puts them in one table. tests/run.sh --checks fails when this file misses an area.
 name: Test
 
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: read
 
+# A new push to a pull request cancels its older run. A run on main has a group of its
+# own, so every commit there gets a result.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      # ShellCheck finds common mistakes in shell scripts. SC3044 is off because it
-      # takes our own "enable" function for a bash command.
-      - name: ShellCheck
-        run: |
-          shellcheck -x -S warning -e SC3044 *.sh tests/run.sh tests/*.test.sh \
-            tests/fakes/id tests/fakes/ip tests/fakes/systemctl tests/fakes/tailscale tests/fakes/ubnt-device-info
+      # One step for both, so they share one summary page. shellcheck is already on the runner.
+      - name: ShellCheck, and every test file is in one area
+        run: bash tests/run.sh --checks
 
-      # One step for each test file. "!cancelled()" runs the rest too if one fails,
-      # so you see every problem at once. The job still fails.
-      - name: Install with questions
-        if: ${{ !cancelled() }}
-        run: bash tests/install.test.sh
+  # One job for each area in tests/run.py, with the same name as there.
+  areas:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - area: install
+            name: Install and options
+          - area: commands
+            name: Commands, updates and downloads
+          - area: network
+            name: Firewall and DNS
+          - area: uninstall
+            name: Uninstall
+    # The jobs of a matrix share their outputs, so each area has one with its own name.
+    outputs:
+      install: ${{ steps.test.outputs.install }}
+      commands: ${{ steps.test.outputs.commands }}
+      network: ${{ steps.test.outputs.network }}
+      uninstall: ${{ steps.test.outputs.uninstall }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Install with options
-        if: ${{ !cancelled() }}
-        run: bash tests/options.test.sh
+      - name: Test
+        id: test
+        env:
+          AREA: ${{ matrix.area }}
+        run: bash tests/run.sh --step "$AREA"
 
-      - name: Sanity checks
-        if: ${{ !cancelled() }}
-        run: bash tests/sanity.test.sh
+  summary:
+    name: Summary
+    needs: [checks, areas]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Commands, updates and verbose
-        if: ${{ !cancelled() }}
-        run: bash tests/commands.test.sh
-
-      - name: Help and cut downloads
-        if: ${{ !cancelled() }}
-        run: bash tests/download.test.sh
-
-      - name: Firewall rules of others
-        if: ${{ !cancelled() }}
-        run: bash tests/firewall.test.sh
-
-      - name: DNS policy
-        if: ${{ !cancelled() }}
-        run: bash tests/dns.test.sh
-
-      - name: Uninstall
-        if: ${{ !cancelled() }}
-        run: bash tests/uninstall.test.sh
-
-      - name: Every test file has a step
-        if: ${{ !cancelled() }}
-        run: |
-          for file in tests/*.test.sh; do
-            grep -qF "run: bash $file" .github/workflows/test.yml || { echo "::error::Add a step for $file"; exit 1; }
-          done
+      # Fails when a job above failed, was cancelled or gave no numbers.
+      - name: Results of all jobs
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: bash tests/run.sh --summary

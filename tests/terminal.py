@@ -33,7 +33,7 @@ if pid == 0:
     for fd in (0, 1, 2):
         os.dup2(term, fd)
     if os.fork() == 0:
-        # Programs in the background ignore Ctrl-C, and run.sh starts the tests there.
+        # Programs in the background ignore Ctrl-C, and the tests can run there.
         signal.signal(signal.SIGINT, signal.SIG_DFL)
         os.environ["TERM"] = "xterm"
         os.execvp("dash", ["dash"] + command)

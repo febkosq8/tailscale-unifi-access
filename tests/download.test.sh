@@ -5,41 +5,44 @@
 . "$(dirname "$0")/helpers.sh"
 
 # A main script without its last line. It still has no grammar mistakes.
-mkdir "$T/cut"
-sed '$d' "$ROOT/tailscale-unifi-access.sh" > "$T/cut/tailscale-unifi-access.sh"
-sh -n "$T/cut/tailscale-unifi-access.sh"
-CUT="file://$T/cut"
-NOWHERE="file://$T/nowhere"
+mkdir "$test_folder/cut"
+sed '$d' "$ROOT/tailscale-unifi-access.sh" > "$test_folder/cut/tailscale-unifi-access.sh"
+sh -n "$test_folder/cut/tailscale-unifi-access.sh"
+CUT="file://$test_folder/cut"
+NOWHERE="file://$test_folder/nowhere"
 
 # --- No earlier install ----------------------------------------------------
 
 for option in --help -h; do
-    echo 1000 > "$T/uid"
+    test_case "$option explains the installer without root or a download"
+    echo 1000 > "$test_folder/uid"
     TS_ACCESS_URL="$NOWHERE" installer --yes "$option"
-    echo 0 > "$T/uid"
-    worked &&
-        shows "/docs/install.md" &&
-        ! shows "Downloading" &&
-        no_files
-    ok "$option explains the installer without root or a download"
+    echo 0 > "$test_folder/uid"
+    check "it works" worked
+    check "it links to the install page" shows "/docs/install.md"
+    check "it downloads nothing" not shows "Downloading"
+    check "there are no files" no_files
 done
 
+test_case "a cut download on a first install leaves nothing behind"
 TS_ACCESS_URL="$CUT" installer --yes --allow Main,Office
-stopped &&
-    shows "[INFO] Downloading the latest version." &&
-    shows "[ERROR] the download is not complete, nothing changed" &&
-    no_files &&
-    no_rules
-ok "a cut download on a first install leaves nothing behind"
+check "it stops" stopped
+check "it says that it downloads" shows "[INFO] Downloading the latest version."
+check "an error says that the download is not complete" \
+    shows "[ERROR] the download is not complete, nothing changed"
+check "there are no files" no_files
+check "there are no rules" no_rules
 
 # --- Over a working install ------------------------------------------------
 
 install_limited
-cp "$APP/tailscale-unifi-access.sh" "$T/script.before"
+
+test_case "a cut download over a working install keeps the script, the rules and the choice"
+cp "$APP/tailscale-unifi-access.sh" "$test_folder/script.before"
 TS_ACCESS_URL="$CUT" installer --yes --allow all
-stopped &&
-    shows "[ERROR] the download is not complete, nothing changed" &&
-    cmp -s "$T/script.before" "$APP/tailscale-unifi-access.sh" &&
-    [ ! -e "$APP/tailscale-unifi-access.sh.new" ] &&
-    same
-ok "a cut download over a working install keeps the script, the rules and the choice"
+check "it stops" stopped
+check "an error says that the download is not complete" \
+    shows "[ERROR] the download is not complete, nothing changed"
+check "the installed script is the same" cmp -s "$test_folder/script.before" "$APP/tailscale-unifi-access.sh"
+check "the cut download is gone" no_file "$APP/tailscale-unifi-access.sh.new"
+check "the rules and the choice are the same" same

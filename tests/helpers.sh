@@ -19,11 +19,18 @@
 #   dns.json  DNS policies in UniFi
 #   refuse    if it exists, UniFi refuses changes
 #   twosites  if it exists, UniFi has two sites
+#
+# A case looks like this. It passes when all its checks do. The log shows its name as
+# what it tests, and the text of each check as what it expects.
+#   test_case "a wrong name stops"
+#   installer --yes --allow Main,Mai
+#   check "it stops" stopped
+#   check "the message names the wrong network" shows "no network called 'Mai'"
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-T="$(cd "$(mktemp -d)" && pwd)"
-APP="$T/data/app"
+test_folder="$(cd "$(mktemp -d)" && pwd)"
+APP="$test_folder/data/app"
 CONF="$APP/tailscale-unifi-access.conf"
 STATUS="$APP/tailscale-unifi-access.status"
 KEYFILE="$APP/tailscale-unifi-access.key"
@@ -34,31 +41,88 @@ OFFICE=192.168.20.0/24
 KEY=goodkey-123  # the only API key that the fake UniFi accepts
 MASKED=goxxxxxxxx23  # how the script shows it
 
-export FAKE="$T" PATH="$T/bin:$PATH"
-export TS_ACCESS_DIR="$APP" TS_ACCESS_UNITS="$T/units" TS_ACCESS_RUN="$T/run"
-export TS_ACCESS_TTY="$T/answers" TS_ACCESS_URL="file://$ROOT"
+export FAKE="$test_folder" PATH="$test_folder/bin:$PATH"
+export TS_ACCESS_DIR="$APP" TS_ACCESS_UNITS="$test_folder/units" TS_ACCESS_RUN="$test_folder/run"
+export TS_ACCESS_TTY="$test_folder/answers" TS_ACCESS_URL="file://$ROOT"
 
-# End with an error if any test failed, or if the test file itself broke.
+# ---------------------------------------------------------------------------
+# Cases and their checks. run.py reads what these print.
+# ---------------------------------------------------------------------------
+
+case_name=""
 failed=0
+
+# Start a case: test_case "what is tested". It ends where the next one starts.
+test_case() {
+    finish_case
+    case_name="$1"
+    case_texts=""
+    case_result=passed
+    rm -f "$test_folder/shown"
+    echo "Testing at line ${BASH_LINENO[0]}: $case_name"
+}
+
+# check "what must be true" command...: this command must work. A failed check
+# shows what the last command printed, once for all checks that look at it.
+check() {
+    [ -n "$case_name" ] || { echo "The check '$1' comes before the first test_case."; exit 1; }
+    case_texts="$case_texts${case_texts:+; }$1"
+    "${@:2}" || not_met "$@"
+}
+
+not_met() {
+    failed=1
+    case_result=failed
+    echo "Not met: $1 (checked: $(printf '%s' "${*:2}" | tr '\n' ' '))"
+    [ -f "$test_folder/out" ] || return 0
+    ! cmp -s "$test_folder/out" "$test_folder/shown" || return 0
+    cp "$test_folder/out" "$test_folder/shown"
+    echo "    | --- Exit code $code. The last command printed: ---"
+    sed 's/^/    | /' "$test_folder/out"
+    # The output can end in the middle of a line.
+    [ -z "$(tail -c 1 "$test_folder/out")" ] || echo
+}
+
+finish_case() {
+    [ -n "$case_name" ] || return 0
+    [ -n "$case_texts" ] || not_met "the case has a check"
+    echo "Expected: $case_texts"
+    echo "Result: $case_result"
+    case_name=""
+}
+
+# End with an error if any case failed, or if the test file itself broke.
 finish() {
-    code=$?
-    rm -rf "$T"
-    [ "$failed" = 0 ] || code=1
-    exit "$code"
+    end_code=$?
+    if [ "$end_code" = 0 ]; then
+        finish_case
+        echo "All cases ran."
+        end_code="$failed"
+    fi
+    rm -rf "$test_folder"
+    exit "$end_code"
 }
 trap finish EXIT
+
+# ---------------------------------------------------------------------------
+# The pretend gateway
+# ---------------------------------------------------------------------------
 
 # Nothing is typed unless a test says so.
 exec < /dev/null
 
-mkdir -p "$T/bin" "$T/real" "$T/data" "$T/units" "$T/run/dnsmasq.dhcp.conf.d"
-cp "$ROOT"/tests/fakes/* "$T/bin/"
-for name in iptables-restore ip6tables ip6tables-restore; do cp "$T/bin/iptables" "$T/bin/$name"; done
-chmod +x "$T"/bin/*
-echo 0 > "$T/uid"
-echo 6.0.19.31415 > "$T/os"
-echo 0 > "$T/ts"
-echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$T/ts.json"
+code=none
+mkdir -p "$test_folder/bin" "$test_folder/real" "$test_folder/data" "$test_folder/units"
+mkdir -p "$test_folder/run/dnsmasq.dhcp.conf.d"
+cp "$ROOT"/tests/fakes/* "$test_folder/bin/"
+for name in iptables-restore ip6tables ip6tables-restore; do
+    cp "$test_folder/bin/iptables" "$test_folder/bin/$name"
+done
+chmod +x "$test_folder"/bin/*
+echo 0 > "$test_folder/uid"
+echo 6.0.19.31415 > "$test_folder/os"
+echo 0 > "$test_folder/ts"
+echo '{"MagicDNSSuffix":"example-name.ts.net"}' > "$test_folder/ts.json"
 
 # Network names, written the way UniFi writes them. The sixth network (br60) has
 # no name here, as if its DHCP is off.
@@ -67,7 +131,7 @@ while IFS=: read -r name bridge number; do
     {
         echo "dhcp-range=set:$tag,192.168.$number.50,192.168.$number.254,86400"
         echo "dhcp-option=tag:$tag,3,192.168.$number.1"
-    } > "$T/run/dnsmasq.dhcp.conf.d/$bridge.conf"
+    } > "$test_folder/run/dnsmasq.dhcp.conf.d/$bridge.conf"
 done <<'NETWORKS'
 Main:br0:10
 Office:br20:20
@@ -77,13 +141,13 @@ Service:br50:50
 NETWORKS
 
 # ---------------------------------------------------------------------------
-# Running the scripts. Both save the output in "out" and the exit code in "code".
+# Running the scripts. All save the output in "out" and the exit code in "code".
 # ---------------------------------------------------------------------------
 
 # Run a command of the installed script: run check --verbose
 # To type answers: run install < <(printf 'n\ny\n')
 run() {
-    dash "$APP/tailscale-unifi-access.sh" "$@" > "$T/out" 2>&1
+    dash "$APP/tailscale-unifi-access.sh" "$@" > "$test_folder/out" 2>&1
     code=$?
 }
 
@@ -91,49 +155,51 @@ run() {
 # from the file "answers", or finds no terminal if there is no such file.
 installer() {
     # shellcheck disable=SC2002  # a pipe, because that is what is being tested
-    cat "$ROOT/install.sh" | dash -s -- "$@" > "$T/out" 2>&1
+    cat "$ROOT/install.sh" | dash -s -- "$@" > "$test_folder/out" 2>&1
+    code=$?
+}
+
+# Run a script in a pretend terminal, see terminal.py: terminal script check
+terminal() {
+    python3 "$ROOT/tests/terminal.py" "$@" > "$test_folder/out" 2>&1
     code=$?
 }
 
 # Install with access for Main and Office only, and remember the result for "same".
 install_limited() {
     installer --yes --allow Main,Office
-    [ "$code" = 0 ] || { cat "$T/out"; echo "The first install failed, so the rest cannot run."; exit 1; }
-    cp "$T/fw4.json" "$T/fw4.before"
-    cp "$CONF" "$T/conf.before"
+    [ "$code" = 0 ] || { cat "$test_folder/out"; echo "The first install failed, so the rest cannot run."; exit 1; }
+    cp "$test_folder/fw4.json" "$test_folder/fw4.before"
+    cp "$CONF" "$test_folder/conf.before"
 }
 
 # Swap one fake command for a line of shell script, and put it back.
 # "$REAL" in that line is the fake that it replaces.
 replace() {
-    mv "$T/bin/$1" "$T/real/$1"
-    printf '#!/bin/sh\nREAL="%s"\n%s\n' "$T/real/$1" "$2" > "$T/bin/$1"
-    chmod +x "$T/bin/$1"
+    mv "$test_folder/bin/$1" "$test_folder/real/$1"
+    printf '#!/bin/sh\nREAL="%s"\n%s\n' "$test_folder/real/$1" "$2" > "$test_folder/bin/$1"
+    chmod +x "$test_folder/bin/$1"
 }
-restore() { mv "$T/real/$1" "$T/bin/$1"; }
+restore() { mv "$test_folder/real/$1" "$test_folder/bin/$1"; }
 
 # ---------------------------------------------------------------------------
-# Checking the result
+# What a check can look at
 # ---------------------------------------------------------------------------
 
-# Write down if the line before this one worked: ok "what was tested"
-ok() {
-    if [ $? = 0 ]; then
-        echo "PASS $1"
-    else
-        failed=1
-        echo "FAIL $1"
-        echo "     Exit code $code. The last command printed:"
-        sed 's/^/     | /' "$T/out"
-    fi
+# not command...: only exit code 1 is a no. A higher one means that the command
+# could not look, as with a file that is not there.
+not() {
+    "$@"
+    [ $? = 1 ]
 }
 
 worked() { [ "$code" = 0 ]; }
 stopped() { [ "$code" != 0 ]; }
 
 # The output has this text, or has a line that matches this pattern.
-shows() { grep -qF -- "$1" "$T/out"; }
-matches() { grep -qE -- "$1" "$T/out"; }
+shows() { grep -qF -- "$1" "$test_folder/out"; }
+matches() { grep -qE -- "$1" "$test_folder/out"; }
+last_line_matches() { tail -n 1 "$test_folder/out" | grep -qE -- "$1"; }
 
 # The output has a table row with exactly these cells: has "Timer started" Done
 has() {
@@ -142,19 +208,31 @@ has() {
     rows | grep -qxF -- "$row"
 }
 # Print the table rows of the output, with a | before each cell.
-rows() { sed -n 's/^  \([^ ]\)/|\1/p' "$T/out" | sed 's/   */|/g'; }
+rows() { sed -n 's/^  \([^ ]\)/|\1/p' "$test_folder/out" | sed 's/   */|/g'; }
+# How many rows match this pattern.
+count_rows() { rows | grep -c -- "$1"; }
 
 # The titles of the output are exactly these: sections "Sanity check" Output
-sections() { [ "$(sed -n 's/^=== \(Stage [0-9] of [0-9]: \)*\(.*\) ===   Total time: .*/\2/p' "$T/out")" = "$(printf '%s\n' "$@")" ]; }
+sections() {
+    titles="$(sed -n 's/^=== \(Stage [0-9] of [0-9]: \)*\(.*\) ===   Total time: .*/\2/p' "$test_folder/out")"
+    [ "$titles" = "$(printf '%s\n' "$@")" ]
+}
 
 # Print one section of the output, up to the line that says how long it took.
-section() { awk -v title="$1 ===   Total" '/^===.*===   Total/ { on = index($0, title) } on' "$T/out"; }
+section() {
+    awk -v title="$1 ===   Total" '/^===.*===   Total/ { on = index($0, title) } on' "$test_folder/out"
+}
+# This section has a line that matches this pattern: section_has Output 'NAT is on  *PASS'
+section_has() { section "$1" | grep -q -- "$2"; }
 
 # The run has this result, and its last line is the run time.
-ends_well() { shows "[SUCCESS] $1" && tail -n 1 "$T/out" | grep -qE "\[SUCCESS\] Finished in '[0-9ms ]+'\.$"; }
+ends_well() {
+    shows "[SUCCESS] $1" &&
+        last_line_matches "\[SUCCESS\] Finished in '[0-9ms ]+'\.$"
+}
 
 # The output never has two empty lines in a row.
-one_gap() { awk 'NR > 1 && !NF && empty { bad = 1 } { empty = !NF } END { exit bad }' "$T/out"; }
+one_gap() { awk 'NR > 1 && !NF && empty { bad = 1 } { empty = !NF } END { exit bad }' "$test_folder/out"; }
 
 # The run was stopped or refused before anything changed: unchanged "You stopped this"
 unchanged() { matches "$1 after '[0-9ms ]*', in '.*'\. Nothing was changed\."; }
@@ -163,19 +241,29 @@ unchanged() { matches "$1 after '[0-9ms ]*', in '.*'\. Nothing was changed\."; }
 allowed() { [ "$(cat "$CONF")" = "$(printf '%s\n' "$@")" ]; }
 
 # This key is saved, in a file that only its owner can read.
-key_saved() { [ "$(cat "$KEYFILE")" = "$1" ] && [ "$(find "$KEYFILE" -perm 600)" = "$KEYFILE" ]; }
+key_saved() {
+    [ "$(cat "$KEYFILE")" = "$1" ] &&
+        [ "$(find "$KEYFILE" -perm 600)" = "$KEYFILE" ]
+}
+
+# The API key is not in these files or folders: key_is_nowhere_in "$test_folder/argv"
+key_is_nowhere_in() { not grep -rqF -- "$KEY" "$@"; }
 
 # The status file has this line.
 status() { grep -qxF -- "$1" "$STATUS"; }
 
 # The firewall rules and the saved choice are as they were after install_limited.
-same() { cmp -s "$T/fw4.before" "$T/fw4.json" && cmp -s "$T/conf.before" "$CONF"; }
+same() { same_rules && cmp -s "$test_folder/conf.before" "$CONF"; }
+same_rules() { cmp -s "$test_folder/fw4.before" "$test_folder/fw4.json"; }
+
+# There is no such file.
+no_file() { [ ! -e "$1" ]; }
 
 # None of our firewall rules are left, and none of our files.
-no_rules() { ! grep -q TS_LAN "$T/fw4.json" "$T/fw6.json" 2>/dev/null; }
-no_files() { [ -z "$(find "$T/data" "$T/units" -mindepth 1)" ]; }
+no_rules() { ! grep -q TS_LAN "$test_folder/fw4.json" "$test_folder/fw6.json" 2>/dev/null; }
+no_files() { [ -z "$(find "$test_folder/data" "$test_folder/units" -mindepth 1)" ]; }
 
 # Send pretend packets from each network through the firewall rules, to Tailscale
 # and to eth8. Then look at one: packet 192.168.10.0/24 eth8 new=pass nat=no reply=pass
-traffic() { python3 "$ROOT/tests/traffic.py" "$T/fw4.json" > "$T/traffic"; }
-packet() { grep -qxF -- "$*" "$T/traffic"; }
+traffic() { python3 "$ROOT/tests/traffic.py" "$test_folder/fw4.json" > "$test_folder/traffic"; }
+packet() { grep -qxF -- "$*" "$test_folder/traffic"; }
