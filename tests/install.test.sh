@@ -120,7 +120,7 @@ check "the rules and the choice are the same" same
 
 test_case "a second install first says what is there"
 check "it says that it is installed, and the version" \
-    shows "Already installed. This script is version '$VERSION'."
+    shows "Version '$VERSION' is already installed."
 check "row: Version, $VERSION" has Version "$VERSION"
 check "row: State, active" has State active
 check "row: Allowed networks, Main and Office" has "Allowed networks" "$MAIN, $OFFICE"
@@ -132,8 +132,13 @@ test_case "an old version and missing rules are shown"
 sed -i.bak 's/^version=.*/version=0.0.1/' "$STATUS"
 rm "$STATUS.bak"
 mv "$test_folder/fw4.json" "$test_folder/keep"
+echo "https://github.com/febkosq8/tailscale-unifi-access/releases/tag/v$VERSION" > "$test_folder/latest"
 run install
+rm "$test_folder/latest"
 mv "$test_folder/keep" "$test_folder/fw4.json"
+check "it says which version it installs" shows "Installing version '$VERSION', the latest release."
+check "it does not say that it is up to date" not shows "Up to date"
+check "it says that it updates" shows "Updating from version '0.0.1' to '$VERSION'."
 check "row: Version, 0.0.1" has Version 0.0.1
 check "row: Block now, off" has "Block now" off
 

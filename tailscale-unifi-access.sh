@@ -57,7 +57,7 @@
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.8.0"
+VERSION="0.8.1"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -550,7 +550,7 @@ tick_networks() {
     case "${TERM:-dumb}" in dumb | unknown) return 1 ;; esac
     window_fits && terminal="$(stty -g)" || return 1
 
-    info "The last row means guest and IoT networks too, and networks you add later."
+    info "Tick 'All' only if every network may use Tailscale, even guest networks and ones you add later."
     warn_gone
     gap
     question "Networks that may use Tailscale"
@@ -818,7 +818,13 @@ show_update() {
     debug "Latest release, from $REPO/releases/latest: ${latest:-no answer}"
     latest="${latest##*/tag/v}"
     case "$latest" in
-        "$VERSION") info "Up to date: '$VERSION' is the latest release." ;;
+        "$VERSION")
+            # An install may still have to replace an older version.
+            if [ "$command" = install ]; then
+                info "Installing version '$VERSION', the latest release."
+            else
+                info "Up to date: '$VERSION' is the latest release."
+            fi ;;
         "" | *[!0-9.]*) warn "Could not check for a newer version." ;;
         *)
             # "sort -V" sorts by version number, so 0.10.0 comes after 0.9.0.
@@ -938,7 +944,12 @@ show_current() {
         else
             block=unknown
         fi
-        info "Already installed. This script is version '$VERSION'."
+        before_version="$(saved version)"
+        if [ "$before_version" = "$VERSION" ]; then
+            info "Version '$VERSION' is already installed. This is how it is set up now:"
+        else
+            info "Updating from version '$before_version' to '$VERSION'. This is how it is set up now:"
+        fi
         gap
         show_status "Block now" "$block"
     else
