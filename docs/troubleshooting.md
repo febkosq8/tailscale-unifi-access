@@ -32,7 +32,9 @@ An update can remove the service and timer. Run `check`, and run `enable` if any
 
 ## A network shows as `Network #2` instead of its name
 
-The names come from UniFi's DHCP settings, so a network without DHCP gets a number instead. Use its address range to recognize it. Everything else works the same.
+Without a UniFi API key, the names come from UniFi's DHCP settings, so a network without DHCP gets a number instead. Use its address range to recognize it. Everything else works the same.
+
+To see every name, run the install with an [API key](dns.md#with-the-script), or [save](dns.md#saving-the-key) one. If the key does not work, or UniFi does not list its networks, the install says so and uses the DHCP names.
 
 ## A new network cannot reach Tailscale
 

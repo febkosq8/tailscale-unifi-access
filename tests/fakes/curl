@@ -56,6 +56,18 @@ method = args[args.index("-X") + 1]
 if path.startswith("/sites?"):
     sites = [{"id": "aaaa-1111"}] + ([{"id": "bbbb-2222"}] if exists("twosites") else [])
     print(json.dumps({"totalCount": len(sites), "data": sites}))
+elif path.startswith("/sites/aaaa-1111/networks?") and method == "GET":
+    if not exists("networks.json"):
+        refuse()
+    with open(folder + "/networks.json") as file:
+        text = file.read()
+    try:
+        networks = json.loads(text)
+    except ValueError:
+        print(text)  # an answer that is not JSON
+        sys.exit()
+    offset = int(re.search(r"offset=(\d+)", path)[1])
+    print(json.dumps({"totalCount": len(networks), "data": networks[offset:offset + 200]}))
 elif not path.startswith("/sites/aaaa-1111/dns/policies"):
     refuse()
 elif method == "GET":

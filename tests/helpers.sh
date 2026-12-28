@@ -17,6 +17,7 @@
 #   ts.json   what "tailscale status --json" prints
 #   latest    address of the latest GitHub release, or no file for no answer
 #   dns.json  DNS policies in UniFi
+#   networks.json  networks in UniFi, or no file if UniFi refuses to list them
 #   refuse    if it exists, UniFi refuses changes
 #   twosites  if it exists, UniFi has two sites
 #

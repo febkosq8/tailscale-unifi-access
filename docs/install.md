@@ -50,7 +50,7 @@ curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/do
 | `--allow all` | No limit. Every local network gets access, including guest and IoT networks |
 | `--allow Main,Office` | Limits access to these networks and blocks the others. Use names, address ranges (`192.168.20.0/24`) or bridges (`br20`) |
 | `--dns` | Adds the UniFi DNS policy. With `--yes`, this needs `--api-key` or a saved key, because the key cannot be asked for |
-| `--api-key 'paste-your-key-here'` | The [UniFi API key](dns.md#with-the-script) for DNS. Turns `--dns` on by itself |
+| `--api-key 'paste-your-key-here'` | The [UniFi API key](dns.md#with-the-script) for DNS and the network names. Turns `--dns` on by itself. Add `--no-dns` to use it only for the names |
 | `--save-key` | [Saves the API key](dns.md#saving-the-key) on the gateway once it works, so later runs do not ask for it |
 | `--no-dns` | Leaves DNS out |
 | `--yes` or `-y` | Asks nothing. Without `--allow` it keeps the networks you chose before, so a first install needs `--allow`. Leaves DNS out unless there is an `--api-key` or a saved key |

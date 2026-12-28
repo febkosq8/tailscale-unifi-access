@@ -42,8 +42,9 @@
 #   --allow Main,Office    limit access to these networks: use names, address
 #                          ranges (192.168.20.0/24) or bridges (br20)
 #   --dns, --no-dns        add the UniFi DNS policy, or leave it out
-#   --api-key KEY          the UniFi API key for DNS. This turns --dns on, unless
-#                          --no-dns is there too. "dns" takes this option as well.
+#   --api-key KEY          the UniFi API key for DNS and the network names. This turns
+#                          --dns on, unless --no-dns is there too. "dns" takes this
+#                          option as well.
 #   --save-key             save the API key on this gateway once it works, so later
 #                          runs do not ask for it. "dns" takes this option as well.
 #   --yes, -y              ask nothing at all. Without --allow it keeps the networks
@@ -56,7 +57,7 @@
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.7.1"
+VERSION="0.8.0"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -78,6 +79,8 @@ TS_DNS=100.100.100.100  # Tailscale's DNS server, the same for everyone
 API=https://127.0.0.1/proxy/network/integration/v1  # UniFi's API, on this gateway
 
 key=""     # the UniFi API key, from --api-key, the saved file or typed in
+site=""    # the UniFi site, filled in by find_site: "none" if that did not work
+names=""   # the network names from UniFi's API, filled in by read_names
 domain=""  # the tailnet name, filled in by find_domain
 old_key=no # yes if the saved key turned out not to work
 VERBOSE=no # yes means show the [DEBUG] lines
@@ -292,10 +295,13 @@ load() {
 }
 
 # Find the UniFi name of a bridge, for example: net_name br20 -> Personal
-# Linux knows only the bridge, but UniFi puts the name in its DHCP settings, as
+# Linux knows only the bridge. The name comes from UniFi's API if find_names could
+# read it. If not, UniFi also puts it in its DHCP settings, as
 # "net_Personal_br20_192-168-20-0-24". Prints nothing if there is no name there,
 # for example when DHCP is off for that network.
 net_name() {
+    api_name="$(printf '%s\n' "$names" | sed -n "s/^$1 //p" | head -n 1)"
+    if [ -n "$api_name" ]; then printf '%s\n' "$api_name"; return 0; fi
     grep -rhoE "net_[^,:=]+_$1_[0-9-]+" "$RUN"/dnsmasq* 2>/dev/null |
         sed "s/^net_//; s/_$1_[0-9-]*\$//" | sort -u | head -n 1
 }
@@ -1162,6 +1168,59 @@ unifi_api() {
             ${3:+-d "$3"} "$API$2"
 }
 
+# Succeeds if the key has only normal characters. Anything else could break out of
+# the header line.
+valid_key() {
+    case "$key" in "" | *[!A-Za-z0-9._~+/=-]*) return 1 ;; esac
+}
+
+# Read the ID of the UniFi site into "site". A gateway normally has exactly one. Two
+# would give two lines, which the pattern refuses.
+find_site() {
+    site="$(unifi_api GET "/sites?offset=0&limit=200" | jq -r '.data[].id')" || site=""
+    case "$site" in "" | *[!A-Za-z0-9-]*) site=none; return 1 ;; esac
+}
+
+# Read the network names from UniFi into "names", one per line: "br20 Personal".
+# UniFi names a bridge after the VLAN, and the default network (VLAN 1) is br0.
+# Control characters and backslashes would break the tables, so they become spaces.
+read_names() {
+    command -v jq >/dev/null 2>&1 || return 1
+    valid_key || return 1
+    # The DNS step may have looked for the site already.
+    [ -n "$site" ] || find_site || return 1
+    [ "$site" != none ] || return 1
+    found=""
+    offset=0
+    while :; do
+        page="$(unifi_api GET "/sites/$site/networks?offset=$offset&limit=200")" || return 1
+        found="$found$(printf '%s\n' "$page" | jq -r '
+            .data[] | select(.vlanId != null and .name != null)
+            | (if .vlanId <= 1 then "br0 " else "br\(.vlanId) " end)
+              + (.name | gsub("[[:cntrl:]\\\\]+"; " ") | gsub("^ +| +$"; ""))')
+" || return 1
+        offset=$((offset + 200))
+        [ "$offset" -lt "$(printf '%s\n' "$page" | jq -r '.totalCount // 0')" ] || break
+    done
+    [ -n "$(printf '%s' "$found" | tr -d '[:space:]')" ] || return 1
+    names="$found"
+}
+
+# Use UniFi's own network names if there is an API key: the one from the DNS step or
+# --api-key, or the saved one. Without a key, or if this does not work, the names
+# come from the DHCP settings, so a problem here never stops the install.
+find_names() {
+    if [ -z "$key" ] && [ -s "$KEYFILE" ] && [ "$old_key" = no ]; then key="$(cat "$KEYFILE")"; fi
+    if [ -z "$key" ]; then
+        debug "No API key, so the network names come from the DHCP settings."
+    elif read_names; then
+        success "Read the network names from UniFi."
+        debug "Network names: $(printf '%s' "$names" | tr '\n' ',')"
+    else
+        warn "Could not read the network names with the API key. Using the names from the DHCP settings."
+    fi
+}
+
 # Print the server that our domain is forwarded to, or nothing if there is no
 # such policy. "find_forward id" prints the ID of the policy instead. UniFi
 # returns the policies in pages, so go through all of them.
@@ -1225,15 +1284,8 @@ read_key() {
 # "site", and "current": where our domain is forwarded to now. On a problem,
 # "reason" says what went wrong.
 test_key() {
-    # Refuse anything that could break out of the header line.
-    case "$key" in *[!A-Za-z0-9._~+/=-]*) reason="That does not look like an API key."; return 1 ;; esac
-
-    # Policies belong to a site, and a gateway normally has exactly one. Two would
-    # give two lines, which the pattern refuses.
-    site="$(unifi_api GET "/sites?offset=0&limit=200" | jq -r '.data[].id')" || site=""
-    case "$site" in
-        "" | *[!A-Za-z0-9-]*) reason="The API key '$(mask "$key")' did not work, or there is not exactly one UniFi site."; return 1 ;;
-    esac
+    valid_key || { reason="That does not look like an API key."; return 1; }
+    find_site || { reason="The API key '$(mask "$key")' did not work, or there is not exactly one UniFi site."; return 1; }
     current="$(find_forward)" || { reason="The API key '$(mask "$key")' could not read the DNS policies."; return 1; }
     debug "UniFi site '$site' forwards '$domain' to: ${current:-<none>}"
 }
@@ -1588,6 +1640,7 @@ case "$command" in
         # All questions come first. Nothing changes until the final yes.
         section "Options"
         ask_dns
+        find_names
         ask
 
         section "Apply"

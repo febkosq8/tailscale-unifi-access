@@ -30,7 +30,7 @@ TITLES = {
     "uninstall": "Uninstall",
 }
 FILES = {
-    "install": ["install", "options", "sanity"],
+    "install": ["install", "names", "options", "sanity"],
     "commands": ["commands", "download"],
     "network": ["firewall", "dns"],
     "uninstall": ["uninstall"],
