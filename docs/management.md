@@ -25,7 +25,7 @@ tailscale-unifi-access
 
 Move with the arrow keys or jump to a number, press Enter to select, and `Q` to quit. If the window is too small, or the terminal has no arrow keys, type the number instead.
 
-- **After a choice is done:** press Enter to go back to the menu. It also comes back if something failed or you said no. It ends after an update or an uninstall.
+- **After a choice is done:** press Enter to go back to the menu. It also comes back if something failed or you said no. It ends after an update or an uninstall that worked.
 - **It is not set up yet:** the menu only has `Set up` and `Quit`.
 - **The `DNS policy` row is missing:** there is no [saved key](dns.md#saving-the-key) that works, so UniFi does not show its policies.
 - **In a script or a pipe:** there is no menu, so give a command.

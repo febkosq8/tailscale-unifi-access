@@ -1,94 +1,137 @@
-# Makes a GitHub release from the main branch. It only runs when you start it:
-#   Actions > Release > Run workflow
+# Makes a GitHub release by itself when the Test workflow passes for a push to main and
+# VERSION is new.
 #
-# The version comes from VERSION in tailscale-unifi-access.sh, so raise that
-# first. It stops if that version is already released, or is lower than the
-# latest release.
+# The version comes from VERSION in tailscale-unifi-access.sh, so raise that to get a
+# release. If that version is already released, this ends well and makes nothing. It fails
+# if a new version is lower than one that is already released.
 #
-# It only releases a commit that passed the Test workflow, which runs on every
-# push to main. If that is still running, it waits for it.
+# It releases the commit that was tested. If main has a newer commit by then, it makes no
+# release, as this runs again for the newer commit when its tests pass.
+#
+# If it failed for a passing reason, such as GitHub being down, open the failed run and
+# use "Re-run jobs".
 #
 # Both scripts are attached to the release, because the install command in the
 # README downloads them from the latest release, not from main.
 name: Release
 
 on:
-  workflow_dispatch:
+  workflow_run:
+    workflows: [Test] # the name in test.yml
+    types: [completed]
+    branches: [main]
 
-permissions:
-  contents: write # to create the tag and the release
-  actions: read # to see the result of the Test workflow
+permissions: {}
 
 jobs:
   release:
+    name: Release
+    # This workflow can write, also when a pull request started the tests. So only a push to
+    # main of this repository gets past this line.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # to create the tag and the release
+    # One release at a time. The others wait, and none is dropped.
+    concurrency:
+      group: release
+      queue: max
+    defaults:
+      run:
+        shell: bash # also stops when a command in a pipe fails
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      TESTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
     steps:
-      - name: Check that this commit passed the tests
-        run: |
-          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Run this from main"; exit 1; }
-
-          # Look every 15 seconds, for up to 10 minutes. A run that has just been
-          # pushed can take a moment to show up, so "none" gets one minute.
-          for try in $(seq 40); do
-            result="$(gh api "repos/$GH_REPO/actions/workflows/test.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" \
-              --jq '.workflow_runs[0] | if . == null then "none" else (.conclusion // "running") + " " + .html_url end')"
-            echo "Test workflow for $GITHUB_SHA: $result"
-            case "$result" in
-              "success "*) exit 0 ;;
-              "running "*) ;;
-              none) [ "$try" -lt 5 ] || { echo "::error::The Test workflow never ran for this commit"; exit 1; } ;;
-              *) echo "::error::The tests did not pass: $result"; exit 1 ;;
-            esac
-            sleep 15
-          done
-          echo "::error::The tests are still running. Try again when they are done."
-          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
 
       - name: Create the release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          # Read both scripts from the exact commit that is being released, and
-          # check that they are not broken.
+          stop() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          main_commit="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" ||
+            stop "Could not ask GitHub which commit main is at"
+          if [ "$main_commit" != "$TESTED_COMMIT" ]; then
+            echo "::notice::No release for $TESTED_COMMIT, as main is now at $main_commit"
+            echo "No release: main has a newer commit, which is looked at when its tests pass." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
           for file in install.sh tailscale-unifi-access.sh; do
-            gh api -H "Accept: application/vnd.github.raw" \
-              "repos/$GH_REPO/contents/$file?ref=$GITHUB_SHA" > "$file"
-            sh -n "$file"
+            sh -n "$file" || stop "$file is broken"
           done
           # install.sh refuses a main script without this last line.
           [ "$(tail -n 1 tailscale-unifi-access.sh)" = "# <--tailscale-unifi-access.sh - end-->" ] ||
-            { echo "::error::tailscale-unifi-access.sh has no end line"; exit 1; }
-
+            stop "tailscale-unifi-access.sh has no end line"
           version="$(sed -n 's/^VERSION="\([0-9.]*\)"$/\1/p' tailscale-unifi-access.sh)"
-          [ -n "$version" ] || { echo "::error::No VERSION found"; exit 1; }
-          if gh api "repos/$GH_REPO/git/ref/tags/v$version" >/dev/null 2>&1; then
-            echo "::error::v$version already exists. Raise VERSION first."
-            exit 1
-          fi
-          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
-          newest="$(printf '%s\n' "v$version" "$latest" | sort -V | tail -n 1)"
-          if [ "$newest" != "v$version" ]; then
-            echo "::error::v$version is lower than the latest release, $latest. Raise VERSION first."
-            exit 1
-          fi
+          [ -n "$version" ] || stop "No VERSION found in tailscale-unifi-access.sh"
+          tag="v$version"
 
-          gh release create "v$version" --target "$GITHUB_SHA" --title "v$version" --generate-notes \
+          # Both of these give an empty list when there is nothing, so a failed command is
+          # always a real error, and never means "not released yet".
+          releases="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft | not) | .tag_name')" ||
+            stop "Could not ask GitHub for the releases"
+          # This also finds longer names, such as v1.2.30 for v1.2.3, so pick the exact one.
+          tag_commit="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")" ||
+            stop "Could not ask GitHub for the tag $tag"
+
+          address="$GITHUB_SERVER_URL/$GH_REPO/releases/tag/$tag"
+          if grep -qxF "$tag" <<< "$releases"; then
+            echo "::notice::No new release, as $tag is already released. Raise VERSION to make one."
+            echo "No new release: [$tag]($address) is already released. Raise VERSION to make one." >> "$GITHUB_STEP_SUMMARY"
+            # When this runs again for the commit of that release, check its downloads again.
+            [ "$tag_commit" != "$TESTED_COMMIT" ] || echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [ -z "$tag_commit" ] ||
+            stop "The tag $tag exists, but it has no published release. Delete the tag if it is a leftover, or raise VERSION."
+          highest="$(printf '%s\n' "$releases" "$tag" | sort -V | tail -n 1)"
+          [ "$highest" = "$tag" ] ||
+            stop "$tag is lower than $highest, which is already released. Raise VERSION."
+
+          # With files, gh makes a draft, uploads them and only then publishes it. So the
+          # latest release always has both files.
+          gh release create "$tag" --target "$TESTED_COMMIT" --title "$tag" --generate-notes \
             install.sh tailscale-unifi-access.sh
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "| Release | Commit |"
+            echo "| --- | --- |"
+            echo "| [$tag]($address) | $TESTED_COMMIT |"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
 
-      # The install command in the README uses these addresses. GitHub can take a
-      # moment to point them to the new release, so try for about a minute.
-      - name: Check the real download
+      # The install command in the README uses these addresses. GitHub can take a moment to
+      # point them to the new release, so try each for about a minute.
+      - name: Check the real downloads
+        if: steps.release.outputs.tag != ''
         run: |
           for file in install.sh tailscale-unifi-access.sh; do
             for try in $(seq 12); do
-              if curl -fsSL "https://github.com/$GH_REPO/releases/latest/download/$file" -o "$file.downloaded" &&
-                cmp "$file" "$file.downloaded"; then
+              if curl -fsSL --max-time 30 "$GITHUB_SERVER_URL/$GH_REPO/releases/latest/download/$file" -o "$RUNNER_TEMP/downloaded" &&
+                cmp "$file" "$RUNNER_TEMP/downloaded"; then
                 echo "$file is right (try $try)"
                 continue 2
               fi
               sleep 5
             done
             echo "::error::The release is out, but its $file cannot be downloaded or is not the right one"
+            echo "**The download of $file is wrong.**" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           done
+          echo "Both downloads from the latest release are the same as in the commit." >> "$GITHUB_STEP_SUMMARY"

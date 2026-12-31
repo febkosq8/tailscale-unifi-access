@@ -91,11 +91,27 @@ check "row: New version, 99.0.0" has "New version" 99.0.0
 check "it keeps the networks" shows "Keeping the networks you chose before: 'Main', 'Office'."
 check "the rules and the choice are the same" same
 
-test_case "a failed download of the update changes nothing"
-menu "$KEYS" "hidden:4\n"
-rm "$test_folder/latest"
-check "it stops" stopped
+test_case "after a failed download of the update, the menu comes back and nothing is changed"
+menu "$KEYS" "hidden:4\n" "$BACK" "\n" "$KEYS" "hidden:q"
+check "the menu itself ends well" worked
 check "it says so" shows "[ERROR] download failed, nothing changed"
+check "the rules and the choice are the same" same
+
+# The new version is in place, but Tailscale is not connected, so its install stops.
+test_case "after an update that stops halfway, the menu of the new version comes back"
+mkdir "$test_folder/release"
+sed 's/^VERSION=.*/VERSION="99.0.0"/' "$ROOT/tailscale-unifi-access.sh" > "$test_folder/release/tailscale-unifi-access.sh"
+# shellcheck disable=SC2016  # $REAL and $@ are for the fake
+replace curl 'case "$*" in *download/install.sh) exec cat "$ROOT/install.sh" ;; esac; exec "$REAL" "$@"'
+echo 1 > "$test_folder/ts"
+TS_ACCESS_URL="file://$test_folder/release" menu "$KEYS" "hidden:4\n" "$BACK" "\n" "6  Quit" "hidden:q"
+echo 0 > "$test_folder/ts"
+restore curl
+rm "$test_folder/latest"
+cp "$ROOT/tailscale-unifi-access.sh" "$SCRIPT"
+check "the menu itself ends well" worked
+check "it says why the update stopped" shows "this gateway is not ready, nothing changed"
+check "the header has the new version" test "$(grep -c "tailscale-unifi-access 99\.0\.0$" "$test_folder/out")" -ge 2
 check "the rules and the choice are the same" same
 
 test_case "Uninstall has Cancel as its default, and ends the menu once it is done"

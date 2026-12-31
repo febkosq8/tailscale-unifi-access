@@ -60,7 +60,7 @@
 set -eu
 
 # Raise this with each release. It is saved in the status file.
-VERSION="0.9.0"
+VERSION="0.9.1"
 REPO="https://github.com/febkosq8/tailscale-unifi-access"
 
 # /data survives reboots and firmware updates on UniFi gateways.
@@ -1801,24 +1801,26 @@ menu() {
         erase_screen
         point_at_item || type_item
         choice="$(printf '%s\n' "$items" | awk -F'\t' -v at="$at" 'NR == at { print $2 }')"
-        case "$choice" in
-            quit) exit 0 ;;
-            update) update ;;
-        esac
+        [ "$choice" != quit ] || exit 0
         result=0
         # Ctrl-C stops the command, but not the menu.
         trap : INT QUIT
-        sh "$0" "$choice" || result=$?
+        if [ "$choice" = update ]; then update || result=$?; else sh "$0" "$choice" || result=$?; fi
         trap 'exit 130' INT
         trap 'exit 131' QUIT
-        # After an uninstall there is nothing left to manage.
-        if [ "$choice" = uninstall ] && { [ "$result" = 0 ] || [ ! -f "$0" ]; }; then exit "$result"; fi
+        # After an update this menu is too old, and after an uninstall there is
+        # nothing left to manage.
+        case "$choice $result" in "update 0" | "uninstall 0") exit 0 ;; esac
+        [ -f "$0" ] || exit "$result"
         last=line
         gap
         question "Press Enter to go back to the menu:"
         read -r answer || exit 0
         last=line
         gap
+        # A failed update may have put the new version in place already. Then go on
+        # with the menu of that one.
+        grep -qxF "VERSION=\"$VERSION\"" "$0" || exec sh "$0"
     done
 }
 
@@ -1965,16 +1967,13 @@ type_item() {
     gap
 }
 
-# Do what the block of show_newer says, and stop. The menu of this older version
-# does not come back.
+# Do what the block of show_newer says. Returns an error if that did not work.
 update() {
     will "curl -fsSL $REPO/releases/latest/download/install.sh | sh -s -- --yes"
     # First the whole file, because a pipe would hide a failed download.
     installer="$(curl -fsSL "$REPO/releases/latest/download/install.sh")" ||
-        die "download failed, nothing changed"
-    result=0
-    printf '%s\n' "$installer" | sh -s -- --yes || result=$?
-    exit "$result"
+        { error "download failed, nothing changed"; return 1; }
+    printf '%s\n' "$installer" | sh -s -- --yes
 }
 
 # Without a command, a person at a terminal gets the menu.

@@ -1,5 +1,5 @@
-# Checks both scripts on every push to main and on every pull request. The Release
-# workflow looks at the result, and only releases a commit that passed.
+# Checks both scripts on every push to main and on every pull request. When they
+# pass on main, the Release workflow starts by itself, and makes a release if VERSION is new.
 #
 # The tests run the real scripts on a pretend gateway, so they do not need UniFi.
 # To run them on your own computer: bash tests/run.sh
