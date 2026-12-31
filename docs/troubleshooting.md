@@ -15,20 +15,22 @@ The **Sanity check** table has a row that says `No`. The `[INFO]` line below the
 
 ## A check says FAIL
 
-- **`Local networks found`:** wait a minute, then run `check` again. After a restart, the networks may not be up yet.
-- **Only `is a network here`:** the address range of that network changed, or the network is gone. Run `install` and choose the networks again.
+- **`Local networks found`:** wait a minute, then run `tailscale-unifi-access check` again. After a restart, the networks may not be up yet.
+- **Only `is a network here`:** the address range of that network changed, or the network is gone. Run `tailscale-unifi-access install` and choose the networks again.
 
-For any other row, run `/data/tailscale-unifi-access/tailscale-unifi-access.sh enable`, then run `check` again. If it still fails, look at the recent runs:
+For any other row, run `tailscale-unifi-access enable`, then run `tailscale-unifi-access check` again. The [menu](management.md#menu) has both too, as `Turn on` when it is not on, and `Check everything`. If it still fails, look at the recent runs:
 
 ```sh
 journalctl -u tailscale-unifi-access.service -n 10 --no-pager
 ```
 
-To see the exact test behind each row, run `check --verbose`. The `[DEBUG]` lines never show your API key, but they do show your network ranges and tailnet name, so check them before you share them.
+To see the exact test behind each row, run `tailscale-unifi-access check --verbose`. The `[DEBUG]` lines never show your API key, but they do show your network ranges and tailnet name, so check them before you share them.
 
 ## It stopped working after a UniFi OS update
 
-An update can remove the service and timer. Run `check`, and run `enable` if anything fails.
+An update can remove the service, the timer and the short command. Run `tailscale-unifi-access check`, and run `tailscale-unifi-access enable` if anything fails.
+
+If `tailscale-unifi-access` is not found, run `enable` once with the [full path](management.md#management). That makes the short command again.
 
 ## A network shows as `Network #2` instead of its name
 
@@ -38,6 +40,6 @@ To see every name, run the install with an [API key](dns.md#with-the-script), or
 
 ## A new network cannot reach Tailscale
 
-If you limited access, new networks are blocked until you allow them. Run `install` again. Do the same if you change the address range of an allowed network.
+If you limited access, new networks are blocked until you allow them. Run `tailscale-unifi-access install`, or choose `Change networks` in the [menu](management.md#menu). Do the same if you change the address range of an allowed network.
 
 If you did not limit access, a new network gets access within about a minute.

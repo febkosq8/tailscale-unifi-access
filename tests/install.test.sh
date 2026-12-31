@@ -215,7 +215,7 @@ CURSOR_ON="$(printf '\033[?25h')"
 tick() {
     WINDOW=24x80 NO_COLOR=1 terminal "$SCRIPT" install --no-dns -- \
         "Clear all selection" "hidden:$1" \
-        "like this?" "y\n"
+        "like this?" "hidden:y\n"
 }
 run install --yes --allow Main,Office
 
@@ -292,7 +292,7 @@ check "it says that nothing was changed" unchanged "You stopped this with Ctrl-C
 test_case "in a window that is too low for the table, numbers are typed"
 WINDOW=12x80 terminal "$SCRIPT" install --no-dns -- \
     "or all" "2\n" \
-    "like this?" "y\n"
+    "like this?" "hidden:y\n"
 check "it works" worked
 check "only Office is saved" allowed $OFFICE
 check "the older table is there" shows "Local networks:"

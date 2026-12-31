@@ -79,7 +79,7 @@ check "row: 192.168.99.0/24 is a network here, FAIL" has "192.168.99.0/24 is a n
 check "row: $MAIN is a network here, PASS" has "$MAIN is a network here" PASS
 check "it names the network that is gone" shows "not a network on this gateway now: '192.168.99.0/24'."
 check "it says what to run" shows "=== Run this to choose the networks again ==="
-check "the install command is on a line of its own" matches "^$SCRIPT install$"
+check "the install command is on a line of its own" matches "^tailscale-unifi-access install$"
 
 test_case "without a limit, apply fails and keeps the rules if no networks are found"
 run install --yes --allow all
@@ -123,7 +123,7 @@ for options in --help -h "check --help" "install --yes -h"; do
     run $options
     check "it works" worked
     check "line 7 is the usage" \
-        test "$(sed -n 7p "$test_folder/out")" = "Usage: tailscale-unifi-access.sh <command>"
+        test "$(sed -n 7p "$test_folder/out")" = "Usage: tailscale-unifi-access <command>"
     check "it has the option --allow" shows "  --allow Main,Office "
     check "it asks GitHub nothing" no_file "$test_folder/used"
 done
@@ -226,7 +226,7 @@ run apply auto
 mv "$test_folder/keep" "$CONF"
 check "it stops" stopped
 check "the only line says that no networks are saved" \
-    test "$(cat "$test_folder/out")" = "[ERROR] no networks saved, run: $SCRIPT install"
+    test "$(cat "$test_folder/out")" = "[ERROR] no networks saved, run: tailscale-unifi-access install"
 run apply
 
 test_case "a failed apply is shown and recorded"
@@ -385,6 +385,56 @@ check "row: Timer stopped, Failed" has "Timer stopped" Failed
 check "it does not go on with the rules" not shows "Access and block"
 run enable
 
+# --- The short command -----------------------------------------------------
+
+LINK="$test_folder/links/tailscale-unifi-access"
+is_our_link() { [ "$(readlink "$LINK")" = "$SCRIPT" ]; }
+
+test_case "the install made the short command, and it works with the same files"
+check "it is a link to the script" is_our_link
+"$LINK" check > "$test_folder/out" 2>&1
+code=$?
+check "the check command works through it" worked
+
+test_case "the timer puts a missing short command back, and stays quiet"
+rm "$LINK"
+run apply auto
+check "it works" worked
+check "it prints nothing" test ! -s "$test_folder/out"
+check "the link is there again" is_our_link
+
+test_case "the short command stays after disable"
+run disable
+check "the link is there" is_our_link
+check "it says how to turn it back on" shows "run: tailscale-unifi-access enable"
+
+test_case "a file of someone else is never replaced, and does not stop anything"
+rm "$LINK"
+echo "echo mine" > "$LINK"
+chmod +x "$LINK"
+run install --yes --allow Main,Office
+check "the install works" worked
+check "it says so once" test "$(grep -c "is not ours\. Use '$SCRIPT' instead" "$test_folder/out")" = 1
+check "a hint has the full path" shows "run: $SCRIPT dns"
+run apply auto
+check "the timer works, and prints nothing" test "$code$(cat "$test_folder/out")" = 0
+check "the file is the same" test "$(cat "$LINK")" = "echo mine"
+
+test_case "without the folder, or with that command elsewhere, there is no link"
+mv "$LINK" "$test_folder/bin/"
+run enable
+check "enable works" worked
+check "it names the other command" shows "another command with that name: '$test_folder/bin/tailscale-unifi-access'"
+check "there is no link" no_file "$LINK"
+rm "$test_folder/bin/tailscale-unifi-access"
+rmdir "$test_folder/links"
+run enable
+check "enable works without the folder" worked
+check "the folder is not made" no_file "$test_folder/links"
+mkdir "$test_folder/links"
+run enable
+check "the link is there again" is_our_link
+
 # --- Looking for a newer version -------------------------------------------
 
 RELEASES=https://github.com/febkosq8/tailscale-unifi-access/releases
@@ -508,7 +558,7 @@ check "the whole window scrolls at the end" bar_gone
 check "the bar is not drawn again" not bar_after_the_work
 
 test_case "after Ctrl-C the bar is gone too"
-WINDOW=24x80 terminal "$SCRIPT" uninstall -- "UniFi API key?" "n\n" "from this gateway?" "\x03"
+WINDOW=24x80 terminal "$SCRIPT" uninstall -- "UniFi API key?" "n\n" "from this gateway?" "hidden:\x03"
 check "the bar was there, with the first stage" shows "$BAR Stage 1 of 2: Options"
 check "the whole window scrolls at the end" bar_gone
 check "it says that nothing was changed" unchanged "You stopped this with Ctrl-C"

@@ -31,7 +31,7 @@ TITLES = {
 }
 FILES = {
     "install": ["install", "names", "options", "sanity"],
-    "commands": ["commands", "download"],
+    "commands": ["commands", "download", "menu"],
     "network": ["firewall", "dns"],
     "uninstall": ["uninstall"],
 }

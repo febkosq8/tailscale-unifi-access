@@ -149,7 +149,10 @@ test_case "other files in the folder are kept"
 rm "$test_folder/dns.json"
 install_limited
 touch "$APP/mine"
+ln -sf /somewhere/else "$test_folder/links/tailscale-unifi-access"
 run uninstall --yes
 check "it works" worked
 check "our rules are gone" no_rules
 check "only the other file is left" test "$(ls "$APP")" = mine
+check "a short command that is not ours stays" \
+    test "$(readlink "$test_folder/links/tailscale-unifi-access")" = /somewhere/else

@@ -7,6 +7,7 @@
 #   2. Downloads tailscale-unifi-access.sh and checks that it is complete.
 #   3. Runs its "install" command, which checks UniFi OS and Tailscale, then asks
 #      about the UniFi DNS policy and which networks to allow.
+#   4. Says how to open the menu, which does the rest from then on.
 # If a first install stops before the final y, the download is removed again.
 #
 # Usage, as root on the gateway:
@@ -29,10 +30,11 @@ DIR="${TS_ACCESS_DIR:-/data/tailscale-unifi-access}"
 TTY="${TS_ACCESS_TTY:-/dev/tty}"
 
 # Colors, only for a person at a terminal, the same as in the main script.
-off="" dim="" red="" blue=""
+off="" bold="" dim="" red="" yellow="" blue="" cyan=""
 if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
     esc="$(printf '\033')"
-    off="${esc}[0m" dim="${esc}[2m" red="${esc}[31m" blue="${esc}[34m"
+    off="${esc}[0m" bold="${esc}[1m" dim="${esc}[2m" red="${esc}[31m"
+    yellow="${esc}[33m" blue="${esc}[34m" cyan="${esc}[36m"
 fi
 
 # Print one line the way the main script does: say "$blue" INFO "text"
@@ -55,6 +57,10 @@ the script.
 
   curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh
 
+After that, this opens a menu to change, check, update or remove it:
+
+  tailscale-unifi-access
+
 Options go after "sh -s --" and are passed on to the main script:
 
   curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh -s -- --yes --allow Main,Office
@@ -68,6 +74,21 @@ cleanup() {
     rm -f "$new"
     [ -f "$DIR/tailscale-unifi-access.conf" ] || rm -f "$DIR/tailscale-unifi-access.sh"
     rmdir "$DIR" 2>/dev/null || true
+}
+
+# Say how to open the menu, in a block like those of the main script. Only a person
+# at a terminal can use it.
+show_menu_command() {
+    [ -t 1 ] || return 0
+    title="=== Run this on the gateway to open the menu ==="
+    # The short command, if it is there and starts our script.
+    menu="$DIR/tailscale-unifi-access.sh"
+    link="$(command -v tailscale-unifi-access)" || link=""
+    if [ -L "$link" ] && [ "$(readlink "$link")" = "$menu" ]; then menu=tailscale-unifi-access; fi
+    printf '\n%s\n' "$bold$yellow$title$off"
+    printf '\n%s\n\n' "$bold$cyan$menu$off"
+    echo "It changes the networks, checks everything, turns it off, or removes it."
+    echo "$bold$yellow$(echo "$title" | sed 's/./=/g')$off"
 }
 
 # Everything is in one function that is called on the last line. If the download
@@ -114,6 +135,7 @@ main() {
     (: < "$TTY") 2>/dev/null || TTY=/dev/null
     echo  # the main script starts a new part
     "$DIR/tailscale-unifi-access.sh" install "$@" < "$TTY"
+    show_menu_command
 }
 
 main "$@"

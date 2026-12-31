@@ -15,9 +15,11 @@ curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/do
 3. Choose who gets access. Move with the arrow keys, tick with Space, and press Enter to go on.
    - **Everyone:** tick the last row, `All, also networks you add later`. Every local network can reach Tailscale, including guest and IoT networks.
    - **Specific networks:** tick their rows. The others are blocked, and so are networks you add later, even if you tick every network. `A` ticks every network in the list, and `C` clears all ticks.
-4. Check the summary, then press Enter to confirm. Type `n` to stop and change nothing.
+4. Review your choice. The page shows which networks are allowed and blocked, the DNS policy, and if the API key is saved. What needs a second look is in yellow. Press Enter on `[Install]` to go on, or move to `[Cancel]` with the arrow keys to change nothing. Typing `y` or `n` and then Enter works too.
 5. Confirm that the **Output** section ends with `Done. All checks passed.`
 6. [Test it](#test-it) from an allowed network, and from a blocked one if you limited access.
+
+The last block has the command that opens the [menu](management.md#menu), for everything you want to do later. That is `tailscale-unifi-access`, or the full path of the script if that name was already taken.
 
 On a first install, no network is ticked, so Enter alone does not pick anything. On a [later run](management.md#install), Enter keeps the networks you have.
 
@@ -57,7 +59,7 @@ curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/do
 | `--verbose` or `-v` | Also shows `[DEBUG]` lines with what the script runs and finds. Works with every [command](management.md) too |
 | `--help` or `-h` | Shows the help, and changes nothing. Works with every [command](management.md) too |
 
-Put quotes around names with spaces, such as `--allow "Main,My Lab"`. Without `--yes`, you are only asked the questions that you did not answer. The same options work with `/data/tailscale-unifi-access/tailscale-unifi-access.sh install`.
+Put quotes around names with spaces, such as `--allow "Main,My Lab"`. Without `--yes`, you are only asked the questions that you did not answer. The same options work with `tailscale-unifi-access install`.
 
 A network name in `--allow` that does not exist stops the install, and your networks are not changed. A DNS problem does not stop it: DNS is skipped, and the output says why.
 

@@ -7,6 +7,7 @@
 #   data/     stands in for /data
 #   units/    stands in for /etc/systemd/system
 #   run/      stands in for /run
+#   links/    stands in for /usr/local/bin
 #   out       what the last command printed
 # The real scripts run in there, so nothing on this computer changes.
 #
@@ -42,8 +43,9 @@ OFFICE=192.168.20.0/24
 KEY=goodkey-123  # the only API key that the fake UniFi accepts
 MASKED=goxxxxxxxx23  # how the script shows it
 
-export FAKE="$test_folder" PATH="$test_folder/bin:$PATH"
+export FAKE="$test_folder" PATH="$test_folder/bin:$test_folder/links:$PATH"
 export TS_ACCESS_DIR="$APP" TS_ACCESS_UNITS="$test_folder/units" TS_ACCESS_RUN="$test_folder/run"
+export TS_ACCESS_LINKS="$test_folder/links"
 export TS_ACCESS_TTY="$test_folder/answers" TS_ACCESS_URL="file://$ROOT"
 
 # ---------------------------------------------------------------------------
@@ -113,7 +115,7 @@ trap finish EXIT
 exec < /dev/null
 
 code=none
-mkdir -p "$test_folder/bin" "$test_folder/real" "$test_folder/data" "$test_folder/units"
+mkdir -p "$test_folder/bin" "$test_folder/real" "$test_folder/data" "$test_folder/units" "$test_folder/links"
 mkdir -p "$test_folder/run/dnsmasq.dhcp.conf.d"
 cp "$ROOT"/tests/fakes/* "$test_folder/bin/"
 for name in iptables-restore ip6tables ip6tables-restore; do
@@ -262,7 +264,7 @@ no_file() { [ ! -e "$1" ]; }
 
 # None of our firewall rules are left, and none of our files.
 no_rules() { ! grep -q TS_LAN "$test_folder/fw4.json" "$test_folder/fw6.json" 2>/dev/null; }
-no_files() { [ -z "$(find "$test_folder/data" "$test_folder/units" -mindepth 1)" ]; }
+no_files() { [ -z "$(find "$test_folder/data" "$test_folder/units" "$test_folder/links" -mindepth 1)" ]; }
 
 # Send pretend packets from each network through the firewall rules, to Tailscale
 # and to eth8. Then look at one: packet 192.168.10.0/24 eth8 new=pass nat=no reply=pass

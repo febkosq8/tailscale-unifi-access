@@ -8,7 +8,7 @@ First, make sure **MagicDNS** is on in the [Tailscale admin console](https://log
 
 ## With the script
 
-The installer asks about this at the start. To do it later, run `/data/tailscale-unifi-access/tailscale-unifi-access.sh dns`.
+The installer asks about this at the start. To do it later, choose `Set up Tailscale names` in the [menu](management.md#menu), or run `tailscale-unifi-access dns`.
 
 1. Open UniFi Network for this gateway, and select the **Integrations** icon near the bottom of the left sidebar. It is the second icon below **Settings**. On other versions it may be under **Settings > Control Plane > Integrations**.
 2. Select **Create New API Key**, and copy the key right away, because UniFi shows it only once. A key from the Site Manager's own API page does not work here.
@@ -19,7 +19,7 @@ The installer asks about this at the start. To do it later, run `/data/tailscale
 You can also give the key up front, so the script does not ask for it:
 
 ```sh
-/data/tailscale-unifi-access/tailscale-unifi-access.sh dns --api-key 'paste-your-key-here'
+tailscale-unifi-access dns --api-key 'paste-your-key-here'
 ```
 
 Add `--save-key` to save it too.

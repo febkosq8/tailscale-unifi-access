@@ -22,6 +22,12 @@ Run this as root on the gateway. It checks the gateway first, then asks what to 
 curl -fsSL https://github.com/febkosq8/tailscale-unifi-access/releases/latest/download/install.sh | sh
 ```
 
+After that, this opens a [menu](docs/management.md#menu) to change the networks, check everything, update, turn it off or remove it:
+
+```sh
+tailscale-unifi-access
+```
+
 See the [installation guide](docs/install.md) for each step, the options to install without questions, and how to test it.
 
 ## Compatibility
@@ -34,7 +40,7 @@ This needs UniFi OS 2 or later, and a UniFi gateway where Tailscale runs in TUN 
 | --- | --- |
 | [Installation](docs/install.md) | Each step, all command line options, and testing |
 | [Tailscale names](docs/dns.md) | Making the UniFi API key, and adding the DNS policy with the script or by hand |
-| [Management](docs/management.md) | Every command and when to use it, upgrading, and the files on the gateway |
+| [Management](docs/management.md) | The menu, every command and when to use it, upgrading, and the files on the gateway |
 | [Troubleshooting](docs/troubleshooting.md) | Fixes for common problems |
 | [FAQ](docs/faq.md) | What exactly is allowed and blocked, and why it works this way |
 
@@ -45,7 +51,7 @@ This needs UniFi OS 2 or later, and a UniFi gateway where Tailscale runs in TUN 
 
 - This is a personal project, shared as is, with no warranty. Use it at your own risk.
 - Do not rely on it as your only protection. Use Tailscale's access controls as well.
-- UniFi and Tailscale updates can change how this works. Run `check` after each one.
+- UniFi and Tailscale updates can change how this works. Run `tailscale-unifi-access check` after each one.
 - This project is not affiliated with or endorsed by Ubiquiti, Tailscale or Sierra Softworks. UniFi and Tailscale are trademarks of their owners.
 
 ## Credits
